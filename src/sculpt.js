@@ -472,12 +472,20 @@
       route(w, ramp, 6, M.SAND);
       push(ramp, 3);
 
-      /* south landing -> south shore promenade -> stage-1 overlook footpath */
+      /* south landing -> south shore promenade -> stage-1 overlook footpath.
+         Waypoints follow the DRY north bank eastward (z~93-98, terrain 22-25)
+         then turn SOUTH-EAST down the east shore ridge to the stage-1
+         overlook terminus (~298,166). The east shore climbs back up out of
+         the lake around x~284-298, so descending along it is a gentle
+         1-3 voxel grade. We deliberately AVOID the mid-valley basin so no
+         segment cliffs across a sheer drop; route() grades the ribbon so the
+         walker climbs it without jumping. */
       var st = w.path, endS = st[st.length - 1];
       var prom = [
         { x: b.x - 14, z: b.z0 - 16 }, { x: b.x + 16, z: b.z0 - 20 },
         { x: b.x + 52, z: b.z0 - 24 }, { x: b.x + 92, z: b.z0 - 28 },
-        { x: 250, z: 204 }, { x: 268, z: 224 }, { x: endS.x, z: endS.z }
+        { x: 240, z: 93 }, { x: 262, z: 98 }, { x: 278, z: 112 },
+        { x: 286, z: 132 }, { x: 292, z: 150 }, { x: endS.x, z: endS.z }
       ];
       route(w, prom, 5, M.SAND);
 
@@ -695,8 +703,12 @@
   var bay = {
     build: function (w) {
       var M = W_(), N = AW.noise, s = w.seed;
-      var bedY = M.WL - 2;                 /* basin floor (2 voxels under WL) */
-      var waterY = M.WL + 1;               /* surface cap level              */
+      /* Basin floor sits genuinely BELOW the water plane. The top voxel of a
+         column is its solid cap, so the floor voxel must be < WL for the
+         global water plane to flood the bay. bedY = WL - 3 leaves the surface
+         voxel two cells under WL -> open water, not a dry sand pit. */
+      var bedY = M.WL - 3;                 /* basin floor (3 voxels under WL) */
+      var waterY = M.WL - 2;               /* surface cap: stays BELOW the water plane */
 
       /* ---- 1. the reflecting bay: a wide organic foreground basin ---- */
       /* centre biased toward the castle so the opening frame reads
@@ -720,6 +732,27 @@
         var ddx = x - padX, ddz = z - padZ;
         return ddx * ddx + ddz * ddz < padKeep * padKeep;
       }
+      /* Keep the carved basin off the reserved footpath corridor. If the bay
+         flooded a graded path column it would tear a sheer, submerged hole
+         through a walkable ribbon (a 13-vox cliff at the shore). A path
+         waypoint is a SPARSE sample of a wide graded ribbon, so protect a
+         generous 12-voxel radius around every waypoint (and the stage-1
+         overlook polyline) - the dry ribbon and its banks survive, open water
+         spreads around them. */
+      function nearRoute(w2, x, z) {
+        var pts = (AW.paths && AW.paths.points) || [];
+        for (var i = 0; i < pts.length; i++) {
+          var ddx = pts[i].x - x, ddz = pts[i].z - z;
+          if (ddx * ddx + ddz * ddz < 144) return true;   /* 12-voxel clearance */
+        }
+        /* also respect the stage-1 overlook footpath polyline */
+        var pth = w2.path || [];
+        for (var j = 0; j < pth.length; j++) {
+          var ex = pth[j].x - x, ez = pth[j].z - z;
+          if (ex * ex + ez * ez < 144) return true;        /* 12-voxel clearance */
+        }
+        return false;
+      }
 
       var x0 = Math.max(2, bx - rx - 6), x1 = Math.min(w.W - 3, bx + rx + 6);
       var z0 = Math.max(2, bz - rz - 6), z1 = Math.min(w.D - 3, bz + rz + 6);
@@ -728,14 +761,20 @@
           var d = bayMask(x, z);
           if (d > 1.18) continue;                       /* untouched dry land */
           if (nearPad(x, z)) continue;                  /* never cut the spawn pad */
-          /* 0 at centre rim -> 1 deep inside: grade down to the bed */
+          if (nearRoute(w, x, z)) continue;             /* never flood the footpath */
+          /* 0 at centre rim -> 1 deep inside: grade down to the bed. The
+             shallow shelf is capped to stay at/below the water plane so no
+             dry sand ring rises ABOVE the waterline; deep interior reaches
+             bedY so the water plane floods it (genuinely submerged). */
           var inside = Math.max(0, Math.min(1, (1.0 - d) / 0.55));
           if (inside <= 0) continue;
           var floor = Math.round(bedY + (1 - inside) * 3);   /* gentle bowl */
+          if (floor > waterY) floor = waterY;                /* shelf never dries above water */
           var t = w.surfaceY(x, z);
           if (t > floor) {
-            /* excavate down to the bed, then re-cap with sand below the
-               waterline so the shallows read turquoise rather than raw rock */
+            /* excavate down to the bed, then re-cap with sand up to the
+               submerged surface so the shallows read turquoise rather than
+               raw rock - but never above the water plane */
             for (var yy = t; yy > floor; yy--) {
               put(w, x, yy, z, 0);
             }
@@ -776,6 +815,12 @@
         }
         var ground = Math.min(w.surfaceY(vx, zz), deckY);
         for (var xx = vx - halfW; xx <= vx + halfW; xx++) {
+          /* Clear any terrain standing ABOVE the deck line first, so the deck
+             is the true walking surface and never a buried ledge under a high
+             bank (the old code only filled, leaving a sheer bank wall at the
+             deck ends). Only the deck corridor is cut - the surrounding banks
+             are untouched. */
+          for (var yc0 = w.surfaceY(xx, zz); yc0 > deckY; yc0--) put(w, xx, yc0, zz, 0);
           if (onPier) {
             for (var y = ground; y <= deckY; y++) put(w, xx, y, zz, M.ROCK);
           } else {
@@ -802,17 +847,37 @@
         put(w, vx + halfW, deckY + 3, pz, M.AMBER);
       }
 
-      /* feathered stone ramps blending the deck ends into both banks so the
-         crossing is walkable without a sheer drop (foreground only) */
+      /* feathered graded ramps blending the deck ends into BOTH banks. The
+         banks at the deck ends sit well ABOVE the low deck (north ~36-39,
+         south ~48-51 vs deck 22), so a ramp that only eases DOWN to the
+         waterline would leave a sheer 14-29 voxel wall where the deck meets
+         the bank. Instead each ramp walks the walker from the flat deck up to
+         the local bank height in <=3-voxel steps over a long graded run, so
+         the crossing is climbable at both ends with no sheer dirt face. */
       function ramp(zEnd, dirZ) {
-        var stepsN = 10;
-        for (var i = 1; i <= stepsN; i++) {
+        /* Sample the bank a little further out so the ramp eases into stable
+           ground rather than a single noisy column. */
+        var bankY = w.surfaceY(vx, zEnd + dirZ * 10);
+        if (bankY < deckY) bankY = deckY;              /* never dig below deck */
+        var stepsN = 26;
+        /* The bank can rise almost vertically off the water (a sheer dirt lip
+           right at the deck end). Walk the walker from the flat deck up to the
+           bank in <=3-voxel steps over a long run that starts AT the deck end
+           column and steps OUTWARD, cutting any terrain higher than the ramp
+           so the grade always reads. This replaces the old ease-down-to-
+           waterline ramp that left a 14-28 voxel sheer wall at both ends. */
+        for (var i = 0; i <= stepsN; i++) {
           var ft = i / stepsN;
-          var ry = Math.round(deckY - (deckY - M.WL) * ft * ft);  /* ease down */
-          var rzp = zEnd + dirZ * Math.round(i * 2.2);
+          var e = ft * ft * (3 - 2 * ft);             /* smoothstep ease */
+          var ry = Math.round(deckY + (bankY - deckY) * e);
+          var rzp = zEnd + dirZ * i;                   /* start on the deck lip */
           for (var xr = vx - halfW; xr <= vx + halfW; xr++) {
-            if (w.surfaceY(xr, rzp) < ry) {
-              for (var yr = w.surfaceY(xr, rzp) + 1; yr <= ry; yr++) put(w, xr, yr, rzp, M.ROCK);
+            var gt = w.surfaceY(xr, rzp);
+            if (gt < ry) {
+              for (var yr = gt + 1; yr <= ry; yr++) put(w, xr, yr, rzp, M.ROCK);
+              put(w, xr, ry, rzp, M.CREAM);
+            } else if (gt > ry) {
+              for (var yc = gt; yc > ry; yc--) put(w, xr, yc, rzp, 0);
               put(w, xr, ry, rzp, M.CREAM);
             }
             w.markDirty(xr, rzp);
