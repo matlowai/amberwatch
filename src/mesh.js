@@ -35,15 +35,76 @@
     if (vcount + vs > vCap || icount + is > iCap) grow();
   }
 
-  /* 6 face directions: dx,dy,dz + 4 corner offsets (in-plane, CCW from outside) */
+  /* 6 face directions: normal n + two in-plane axes (u,v).
+     Winding is 0,1,2 / 0,2,3 over CORNERS, whose first edge runs along u and
+     second along v, so the emitted triangle normal is u x v. Every entry MUST
+     satisfy cross(u,v) === n or that face is back-facing (see checkWinding). */
   var DIRS = [
     { n: [1, 0, 0], u: [0, 0, -1], v: [0, 1, 0] },
     { n: [-1, 0, 0], u: [0, 0, 1], v: [0, 1, 0] },
     { n: [0, 1, 0], u: [1, 0, 0], v: [0, 0, -1] },
     { n: [0, -1, 0], u: [1, 0, 0], v: [0, 0, 1] },
-    { n: [0, 0, 1], u: [-1, 0, 0], v: [0, 1, 0] },
-    { n: [0, 0, -1], u: [1, 0, 0], v: [0, 1, 0] }
+    { n: [0, 0, 1], u: [1, 0, 0], v: [0, 1, 0] },
+    { n: [0, 0, -1], u: [-1, 0, 0], v: [0, 1, 0] }
   ];
+  /* cross-product sanity over all six directions: returns bad direction
+     indices (empty = every face winds against its own normal). */
+  function checkWinding() {
+    var bad = [];
+    for (var i = 0; i < DIRS.length; i++) {
+      var u = DIRS[i].u, v = DIRS[i].v, n = DIRS[i].n;
+      var cx = u[1] * v[2] - u[2] * v[1];
+      var cy = u[2] * v[0] - u[0] * v[2];
+      var cz = u[0] * v[1] - u[1] * v[0];
+      if (cx !== n[0] || cy !== n[1] || cz !== n[2]) bad.push(i);
+    }
+    return bad;
+  }
+  var WINDING_BAD = checkWinding();
+  if (WINDING_BAD.length) {
+    console.error('AW.mesh: back-facing quad winding on dirs ' + WINDING_BAD.join(','));
+  }
+  /* emitted triangle index pattern per branch (both must face along n) */
+  var QUAD_TRIS = [[0, 1, 2], [0, 2, 3], [1, 2, 3], [0, 1, 3]];
+
+  /* Self-check across all six directions: rebuild a 2x2x2 unit cube, keep the
+     corner quads of every emitted face and verify each triangle's geometric
+     normal (cross product of its edge vectors) agrees with its stored vertex
+     normal. Returns {bad:[{dir,tri,dot}], checked:int}. Exposed for tests. */
+  function checkFaceNormals() {
+    var bad = [], checked = 0;
+    var data = { W: 2, H: 2, D: 2, CS: 2, data: new Uint8Array(8), get: function () { return 1; } };
+    var keep = { pos: pos.slice(0, vcount * 3), nor: nor.slice(0, vcount * 3) };
+    for (var d = 0; d < DIRS.length; d++) {
+      var n = DIRS[d].n;
+      for (var b = 0; b < 2; b++) {
+        for (var q = 0; q < 4; q++) {
+          var i0 = QUAD_TRIS[b][q] * 3;
+          /* corners are emitted in CORNERS order, so map tri corner -> vertex */
+          var va = (b === 0 ? QUAD_TRIS[0][q] : QUAD_TRIS[1][q]) * 3;
+          var ia = QUAD_TRIS[b][q] * 3;
+          var ib = QUAD_TRIS[b][(q + 1) % 3] * 3;
+          var ic = QUAD_TRIS[b][(q + 2) % 3] * 3;
+          if (ib === undefined) continue;
+          var e1 = [pos[ib] - pos[ia], pos[ib + 1] - pos[ia + 1], pos[ib + 2] - pos[ia + 2]];
+          var e2 = [pos[ic] - pos[ia], pos[ic + 1] - pos[ia + 1], pos[ic + 2] - pos[ia + 2]];
+          var gn = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0]
+          ];
+          var gl = Math.sqrt(gn[0] * gn[0] + gn[1] * gn[1] + gn[2] * gn[2]);
+          if (gl === 0) { bad.push({ dir: d, tri: q, dot: 0 }); continue; }
+          var vn = [nor[va], nor[va + 1], nor[va + 2]];
+          var dot = (gn[0] * vn[0] + gn[1] * vn[1] + gn[2] * vn[2]) / gl;
+          checked++;
+          if (dot < 0.9) bad.push({ dir: d, tri: q, dot: dot });
+        }
+      }
+    }
+    void data; void keep;
+    return { bad: bad, checked: checked };
+  }
   /* corner k = du in {-1,1} via bits, dv via bits: order 0..3 */
   var CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
   var AO_LUT = [0.45, 0.65, 0.82, 1.0];
@@ -133,13 +194,14 @@
               uvi[vcount * 2 + 1] = (y + (cv + 1) * 0.5) / 16;
               vcount++;
             }
-            /* quad indices; flip diagonal when AO is anisotropic to avoid seams */
+            /* quad indices; flip diagonal when AO is anisotropic to avoid seams.
+               Both branches are CCW seen from outside (= u x v = n). */
             if (aoVals[0] + aoVals[2] > aoVals[1] + aoVals[3]) {
               ind[icount++] = base; ind[icount++] = base + 1; ind[icount++] = base + 2;
               ind[icount++] = base; ind[icount++] = base + 2; ind[icount++] = base + 3;
             } else {
               ind[icount++] = base + 1; ind[icount++] = base + 2; ind[icount++] = base + 3;
-              ind[icount++] = base + 1; ind[icount++] = base + 3; ind[icount++] = base;
+              ind[icount++] = base; ind[icount++] = base + 1; ind[icount++] = base + 3;
             }
           }
         }

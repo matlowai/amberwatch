@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Amberwatch</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: #0e6f8f; }
+  canvas { display: block; }
+  /* minimal elegant title, travel-poster style: no menu, no chrome */
+  #aw-title {
+    position: fixed; left: 0; right: 0; bottom: 4.2vh;
+    text-align: center; pointer-events: none; user-select: none;
+    font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+    color: #fff6e6; text-shadow: 0 2px 14px rgba(46, 30, 18, 0.55), 0 0 40px rgba(255, 176, 96, 0.30);
+    opacity: 0; animation: aw-rise 2.4s 0.5s ease-out forwards;
+  }
+  #aw-title h1 {
+    margin: 0; font-size: clamp(30px, 5.2vw, 76px); font-weight: 500;
+    letter-spacing: 0.30em; text-indent: 0.30em; text-transform: uppercase;
+  }
+  #aw-title p {
+    margin: 0.85em 0 0; font-size: clamp(10px, 1.15vw, 15px);
+    letter-spacing: 0.44em; text-indent: 0.44em; text-transform: uppercase;
+    color: #ffe3bd; opacity: 0.92; font-style: italic;
+  }
+  #aw-title .rule {
+    width: min(340px, 42vw); height: 1px; margin: 1.1em auto 0;
+    background: linear-gradient(90deg, transparent, rgba(255, 233, 200, 0.85), transparent);
+  }
+  @keyframes aw-rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+</style>
+</head>
+<body>
+<div id="aw-title">
+  <h1>Amberwatch</h1>
+  <div class="rule"></div>
+  <p>Amber Lake &middot; Autumn Vale</p>
+</div>
+
+<!-- host-supplied THREE r160 global -->
+<script src="three.min.js"></script>
+
+<!-- classic scripts, order matters: noise -> world -> sculptors -> mesh
+     -> stage-3 dressing (sky/mountains/water) -> main host -->
+<script src="src/noise.js"></script>
+<script src="src/world.js"></script>
+<script src="src/sculpt.js"></script>
+<script src="src/mesh.js"></script>
+<script src="src/sky.js"></script>
+<script src="src/mountains.js"></script>
+<script src="src/water.js"></script>
+<script src="src/main.js"></script>
+</body>
+</html>
