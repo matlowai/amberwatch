@@ -51,12 +51,31 @@
   /* material base colors (linear-ish RGB) */
   function faceColor(mat, dir, x, y, z, out) {
     var r, gr, b;
+    var up = dir[1] === 1, dn = dir[1] === -1;
     if (mat === M.GRASS) {
-      if (dir[1] === 1) { r = 0.30; gr = 0.52; b = 0.22; }
-      else if (dir[1] === -1) { r = 0.36; gr = 0.27; b = 0.18; }
+      if (up) { r = 0.30; gr = 0.52; b = 0.22; }
+      else if (dn) { r = 0.36; gr = 0.27; b = 0.18; }
       else { r = 0.33; gr = 0.42; b = 0.22; }
     } else if (mat === M.DIRT) { r = 0.36; gr = 0.27; b = 0.18; }
     else if (mat === M.SAND) { r = 0.55; gr = 0.49; b = 0.34; }
+    else if (mat === M.MEADOW) {
+      if (up) { r = 0.37; gr = 0.55; b = 0.21; }
+      else { r = 0.33; gr = 0.46; b = 0.19; }
+    } else if (mat === M.CREAM) { /* pale citadel stone, faint weathering */
+      var cb = N.hash2(x * 5 + y * 17, z * 9 + y * 7) * 0.07;
+      r = 0.78 + cb; gr = 0.72 + cb; b = 0.58 + cb * 0.8;
+      if (up) { r += 0.05; gr += 0.05; b += 0.04; }
+    } else if (mat === M.ROOF) { /* steep blue-teal roof, subtle tile sheen */
+      var rb = Math.sin(y * 0.9 + N.hash2(x, z) * 3.0) * 0.035;
+      r = 0.11 + rb; gr = 0.33 + rb; b = 0.42 + rb;
+    } else if (mat === M.GOLD) { r = 0.85; gr = 0.66; b = 0.18; }
+    else if (mat === M.SCARLET) { r = 0.68; gr = 0.13; b = 0.12; }
+    else if (mat === M.AMBER) { r = 0.93; gr = 0.60; b = 0.13; }
+    else if (mat === M.PINE) { r = 0.09; gr = 0.26; b = 0.15; }
+    else if (mat === M.TRUNK) { r = 0.30; gr = 0.21; b = 0.13; }
+    else if (mat === M.MAPLE) { r = 0.76; gr = 0.38; b = 0.08; }
+    else if (mat === M.TIMBER) { r = 0.40; gr = 0.28; b = 0.16; }
+    else if (mat === M.THATCH) { r = 0.62; gr = 0.48; b = 0.22; }
     else { /* ROCK with seeded stratum banding */
       var band = N.hash2(x * 7 + y * 13, z * 11 + y * 3) * 0.10;
       var strata = Math.sin(y * 0.55 + N.fbm(x * 0.03, z * 0.03, 0, 2) * 4.0) * 0.06;

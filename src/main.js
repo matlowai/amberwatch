@@ -1,9 +1,12 @@
-/* Amberwatch - stage 1 host: THREE scene, orbit camera, chunk mesh manager.
+/* Amberwatch - host: THREE scene, orbit camera, chunk mesh manager.
    Classic script; expects global THREE (r160) from ../three.min.js and
-   AW.noise / AW.world / AW.mesh from sibling scripts.
+   AW.noise / AW.world / AW.sculpt (AW.citadel/bridgeWorks/paths/flora) /
+   AW.mesh from sibling scripts. Sculptors run inside World._gen, so the
+   citadel, five-arch bridge, footpath network and autumn flora are present
+   in the voxel data before the first mesh build - all destructible.
    Public API on window.AW.game:
      world, scene, camera, renderer, spawn, landmarks (headland/bridge/
-     overlook/path/waterLevel), rebuildDirty(), frame(dt). */
+     overlook/path/waterLevel), rebuildDirty(), frame(dt), undo(). */
 (function (g) {
   'use strict';
   if (typeof document === 'undefined') return; // node: skip DOM side

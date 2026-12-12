@@ -13,13 +13,16 @@
   var AW = g.AW = g.AW || {};
   var N = AW.noise;
 
-  var W = 480, H = 64, D = 320;    // world size in voxels
+  var W = 480, H = 144, D = 320;   // world size in voxels (stage 2: raised ceiling for the citadel silhouette)
   var CS = 16;                     // chunk footprint 16x16, full column height
   var CX = W / CS, CZ = D / CS;    // 30 x 20 chunks
   var VOX = 0.12;                  // meters per voxel (~12 cm)
   var SEED = 20240613;
 
   var AIR = 0, GRASS = 1, DIRT = 2, ROCK = 3, SAND = 4;
+  /* stage 2 palette: citadel + autumn landscape */
+  var CREAM = 5, ROOF = 6, GOLD = 7, SCARLET = 8, AMBER = 9,
+    PINE = 10, TRUNK = 11, MAPLE = 12, MEADOW = 13, TIMBER = 14, THATCH = 15;
   var WL = 16;                     // water level (voxel units)
 
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
@@ -74,11 +77,11 @@
     this.headland = { x: hx, z: Math.round(hz), rx: hdRx, rz: hdRz, top: WL + 30 };
 
     /* --- reserved level bridge route: two flat landing platforms --- */
-    var bx = Math.round(W * 0.25);
+    var bx = Math.round(W * 0.31);
     var lkB = this.lakeAt(bx);
     var platY = WL + 5;
-    var pNz = Math.round(lkB.zc - lkB.hw * 0.55 - 10);  // north (far shore)
-    var pSz = Math.round(lkB.zc + lkB.hw * 0.55 + 10);  // south (near shore)
+    var pNz = Math.round(lkB.zc - lkB.hw * 0.45 - 10);  // north (far shore)
+    var pSz = Math.round(lkB.zc + lkB.hw * 0.45 + 10);  // south (near shore)
     var platR = 9;
     this.bridge = { x: bx, y: platY, z0: pNz, z1: pSz, halfWidth: 5, radius: platR };
 
@@ -101,13 +104,33 @@
           if (hh > h) h = hh;
         }
 
-        /* south overlook bump with a flat summit */
+        /* south overlook bump with a flat summit, carved into a launch pad
+           that looks straight across the lake at the citadel headland */
         var odx = x - ox, odz = z - oz;
         var od = Math.sqrt(odx * odx + odz * odz);
-        if (od < 16) {
-          var ov = 16 * Math.pow(clamp(1 - od / 16, 0, 1), 1.3);
+        if (od < 18) {
+          /* promenade cut running from the summit toward the headland so the
+             overlook frames the citadel and stays clear of flora */
+          var pvx = x - ox, pvz = z - oz;
+          var pl = Math.sqrt(pvx * pvx + pvz * pvz);
+          var side = Math.abs(-pvx * 0.72 + pvz * 0.69);   /* perp dist to vista line */
+          if (side < 9 && pl > 4) {
+            var cut = 26 * smoothstep(9, 3, side) * smoothstep(18, 8, pl);
+            if (h - cut > WL + 9) h -= cut;
+          }
+          var ov = 16 * Math.pow(clamp(1 - od / 18, 0, 1), 1.3);
           if (WL + ov > h) h = WL + ov;
           if (od < 5 && WL + 14 > h) h = WL + 14;
+        }
+
+        /* stage-2 approach ramp: broad graded shoulder off the south bank so
+           the citadel clears the skyline from the overlook */
+        var rvx = x - 276, rvz = z - 208;
+        var rl = Math.sqrt(rvx * rvx + rvz * rvz);
+        if (rl < 52) {
+          var rampY = WL + 14 + 14 * smoothstep(0, 46, rl);
+          var rw = smoothstep(52, 34, rl);
+          h += (rampY - h) * rw * 0.9;
         }
 
         /* footpath: blend terrain toward the descending path grade */
@@ -150,6 +173,21 @@
     for (var dy = 1; dy <= 3; dy++) {
       data[((top + dy) * D + oz) * W + ox] = AIR;   // guarantee head clearance
     }
+    if (top < WL + 1) this.spawn.y = WL + 2;        // never spawn inside the lake
+
+    /* stage 2 sculptors (these modules load before the first World is built) */
+    if (AW.citadel && AW.citadel.build) AW.citadel.build(this);
+    if (AW.bridgeWorks && AW.bridgeWorks.build) AW.bridgeWorks.build(this);
+    if (AW.flora && AW.flora.build) AW.flora.build(this);
+  };
+
+  /* topmost solid voxel y in a column (0 if none) - used by the sculptors */
+  World.prototype.surfaceY = function (x, z) {
+    x = x | 0; z = z | 0;
+    if (x < 0) x = 0; if (x >= W) x = W - 1;
+    if (z < 0) z = 0; if (z >= D) z = D - 1;
+    for (var y = this.H - 1; y >= 0; y--) if (this.data[(y * this.D + z) * this.W + x]) return y;
+    return 0;
   };
 
   /* --- accessors --- */
@@ -247,6 +285,8 @@
   AW.world = {
     World: World,
     W: W, H: H, D: D, CS: CS, CX: CX, CZ: CZ, VOX: VOX, SEED: SEED, WL: WL,
-    AIR: AIR, GRASS: GRASS, DIRT: DIRT, ROCK: ROCK, SAND: SAND
+    AIR: AIR, GRASS: GRASS, DIRT: DIRT, ROCK: ROCK, SAND: SAND,
+    CREAM: CREAM, ROOF: ROOF, GOLD: GOLD, SCARLET: SCARLET, AMBER: AMBER,
+    PINE: PINE, TRUNK: TRUNK, MAPLE: MAPLE, MEADOW: MEADOW, TIMBER: TIMBER, THATCH: THATCH
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);
