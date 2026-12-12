@@ -187,21 +187,28 @@ function streamCheck() {
      The sparse edit log must replay the EDITED column, not old materials. */
   const e = new World(17);
   e.getChunk(-1, 3);
-  const beforeCarve = e.get(-1, 25, 50);
+  /* terrain-relative carve target: the ACTUAL solid surface in column (-1,50),
+     not a stale fixed y=25 that may be air on this seed. Confirm it is solid
+     before carving so the assertion is meaningful. */
+  const ex = -1, ez = 50;
+  let eSurf = -1;
+  for (let y = H - 1; y >= 0; y--) { if (e.get(ex, y, ez) !== 0) { eSurf = y; break; } }
+  ok(eSurf > 0, 'eviction target column has a solid surface (y=' + eSurf + ')');
+  const beforeCarve = e.get(ex, eSurf, ez);
   e.beginEdit();
-  const nCarved = e.carveSphere(-0.5, 25, 50.5, 2);
+  const nCarved = e.carveSphere(ex + 0.5, eSurf + 0.5, ez + 0.5, 2);
   e.endEdit();
   ok(beforeCarve !== 0, 'target column starts solid');
-  ok(nCarved > 0 && e.get(-1, 25, 50) === 0, 'far carve clears the voxel to air');
+  ok(nCarved > 0 && e.get(ex, eSurf, ez) === 0, 'far carve clears the voxel to air');
   const dropped = e.unloadChunks(Math.floor(340 / 16), Math.floor(440 / 16), 1);
   ok(dropped > 0 && e.chunkCount() === 0, 'far chunks are really evicted (' + dropped + ' dropped)');
   const rc = e.getChunk(-1, 3);
   ok(rc === e.getChunk(-1, 3), 'regenerated chunk is resident');
-  ok(e.get(-1, 25, 50) === 0, 'EVICTED-THEN-REGENERATED chunk keeps the carve (AIR)');
+  ok(e.get(ex, eSurf, ez) === 0, 'EVICTED-THEN-REGENERATED chunk keeps the carve (AIR)');
 
   /* undo across eviction still restores the exact pre-carve material */
   e.undo();
-  ok(e.get(-1, 25, 50) === beforeCarve, 'undo after eviction restores the original material');
+  ok(e.get(ex, eSurf, ez) === beforeCarve, 'undo after eviction restores the original material');
   ok(e.editCount() === 0, 'undo prunes its sparse log entries');
 
   /* bounded residency: budget caps resident chunk data */

@@ -105,6 +105,40 @@
      tree or house crossing a chunk border is generated identically no matter
      which chunk is built first, or from either side. ---- */
 
+  /* Find a buildable cabin pad near lattice anchor (ax,az): a compact local
+     elevation MINIMUM so the graded footprint meets the least surrounding
+     fill. Returns {x,z,y} where y is the graded platform level (>= max local
+     ground so nothing floats, kept low so no big cut), or null on hostile
+     ground (submerged, cliff, highland rock cap). Pure f(seed via heightAt). */
+  function cabinSite(self, ax, az, ah) {
+    var RAD = CABIN_R + 4;                 /* cover the graded footprint */
+    var lo = null, minH = 1e9;
+    /* scan a coarse neighbourhood for the lowest column (best cut/fill spot) */
+    for (var dz = -RAD; dz <= RAD; dz += 2) {
+      for (var dx = -RAD; dx <= RAD; dx += 2) {
+        var gx = ax + dx, gz = az + dz;
+        var hg = self.heightAt(gx, gz);
+        if (hg < minH) { minH = hg; lo = { x: gx, z: gz }; }
+      }
+    }
+    if (!lo) return null;
+    /* platform level = the lowest local ground: grading fills up to it only
+       where the terrain dips below, keeping the cabin close to the surface. */
+    var padY = self.heightAt(lo.x, lo.z);
+    if (padY <= WL + 2 || padY >= H - CABIN_H - 8) return null;
+    /* reject cliffs: if the neighbourhood spans a huge rise the site is a
+       slope face, not a buildable bench. */
+    var hi = padY;
+    for (var dz2 = -RAD; dz2 <= RAD; dz2 += 4) {
+      for (var dx2 = -RAD; dx2 <= RAD; dx2 += 4) {
+        var hv = self.heightAt(lo.x + dx2, lo.z + dz2);
+        if (hv > hi) hi = hv;
+      }
+    }
+    if (hi - padY > CABIN_H) return null;
+    return { x: lo.x, z: lo.z, y: padY };
+  }
+
   /* anchor a feature to a lattice cell (fx,fz) and derive every parameter
      from (seed, anchor, lattice). Returns null when the anchor has no
      eligible column (e.g. submerged / highland rock / too steep a rise). */
@@ -115,20 +149,19 @@
     var biome = self.biomeAt(ax, az);
     if (biome < 0) return null;
 
-    /* settlement candidate: rare, on gently-rising ground with the whole
-       cabin footprint (plus the tree-clearance band around it) walkable. */
+    /* settlement candidate: rare, and terrain-relative rather than requiring
+       naturally-flat ground. We search a small neighbourhood for the LOCAL
+       elevation minimum (the most buildable spot on this slope) and GRADE a
+       level platform there when the cabin is drawn. The site density is
+       sampled at the anchor so it stays a pure f(seed, x, z). */
     var sr = shash(seed, fx, fz, 0x5E77);
     if (sr < CABIN_RATE && h > WL + 3 && h < H - CABIN_H - 8) {
-      var flat = true;
-      for (var dx = -CABIN_R - TREE_RAD; dx <= CABIN_R + TREE_RAD && flat; dx += 3) {
-        for (var dz = -CABIN_R - TREE_RAD; dz <= CABIN_R + TREE_RAD && flat; dz += 3) {
-          if (Math.abs(self.heightAt(ax + dx, az + dz) - h) > 2) { flat = false; break; }
-        }
-      }
-      if (flat) {
+      /* reject only genuinely hostile ground (water, cliffs, highlands). */
+      var site = cabinSite(self, ax, az, h);
+      if (site) {
         var cw = 20 + Math.floor(shash(seed, fx * 7 + 1, fz * 11 - 3, 0x2A9F) * 7); /* 20..26 across */
         var ch = 17 + Math.floor(shash(seed, fx - 5, fz + 9, 0x41B7) * 5);          /* 17..21 clear */
-        return { kind: 'cabin', x: ax, z: az, y: h, w: cw | 0, ch: ch };
+        return { kind: 'cabin', x: site.x, z: site.z, y: site.y, w: cw | 0, ch: ch };
       }
     }
 
@@ -159,12 +192,41 @@
      beyond its footprint, each feature cell is written by exactly the chunk
      that contains it - so features crossing a border are identical no matter
      the build order, and generation never re-enters a half-built chunk. */
-  function drawFeature(w, f) {
+  function drawFeature(w, f, self) {
     if (!f) return;
     if (f.kind === 'cabin') {
       var ax = f.x, az = f.z, h = f.y, R = f.w >> 1, ch = f.ch;
-      /* floor slab seated flush with the anchor surface so the doorway sill is
-         level with the surrounding ground (no step to climb on entry) */
+      /* GRADE a level apron: every column inside the footprint AND a walk-in
+         approach band is set to the pad level `h` - filled UP where the ground
+         dips below, cut DOWN where it rises above - so the doorway sill meets
+         level ground and a player can walk straight in on ANY slope. The apron
+         extends well past the walls so the approach is never a cliff. Never
+         hardcoded: pad level and ground both derive from heightAt. */
+      var GR = R + 10;
+      for (var gx = -GR; gx <= GR; gx++) {
+        for (var gz = -GR; gz <= GR; gz++) {
+          var gnd = self ? self.heightAt(ax + gx, az + gz) : h;
+          if (gnd > h) {
+            /* cut: clear the columns above the pad so the ground is level */
+            for (var cy2 = h + 1; cy2 <= gnd; cy2++) w(ax + gx, cy2, az + gz, AIR);
+          } else {
+            for (var fy = gnd + 1; fy <= h; fy++) w(ax + gx, fy, az + gz, TIMBER);
+          }
+          w(ax + gx, h, az + gz, TIMBER);   /* flat floor / cap at pad level */
+        }
+      }
+      /* CARVE OUT the interior volume above the pad so natural ground that rose
+         above the pad level never fills the room or the doorway: clear every
+         cell from the floor up to the eaves inside the wall ring, then lay the
+         floor slab. This is what lets a cabin stand on a graded slab on a
+         slope with a genuinely walk-in interior. */
+      for (var ix = -R; ix <= R; ix++) {
+        for (var iz = -R; iz <= R; iz++) {
+          for (var iy = 1; iy <= ch; iy++) w(ax + ix, h + iy, az + iz, AIR);
+        }
+      }
+      /* floor slab seated flush with the pad so the doorway sill is level with
+         the surrounding ground (no step to climb on entry) */
       for (var dx = -R; dx <= R; dx++) {
         for (var dz = -R; dz <= R; dz++) w(ax + dx, h, az + dz, TIMBER);
       }
@@ -178,9 +240,12 @@
       }
       /* doorway: DOOR_W wide x DOOR_H tall opening through the west wall, so a
          14-cell player walks straight in under their own headroom. Carved as a
-         two-cell-deep notch (wall + inner lining) so no stray shell blocks it. */
+         two-cell-deep notch (wall + inner lining) so no stray shell blocks it.
+         DOOR_H is clamped to the cabin clear height so the opening always
+         reaches the ceiling of the interior. */
+      var dH = Math.min(DOOR_H, ch);
       for (var od = 0; od < DOOR_W; od++) {
-        for (var oh = 1; oh <= DOOR_H; oh++) {
+        for (var oh = 1; oh <= dH; oh++) {
           w(ax - R, h + oh, az + od - (DOOR_W >> 1), AIR);
           w(ax - R + 1, h + oh, az + od - (DOOR_W >> 1), AIR);
         }
@@ -253,7 +318,7 @@
     var ga = Math.floor((z0 - PAD) / FS), gb = Math.floor((z0 + 15 + PAD) / FS);
     for (var fz = ga; fz <= gb; fz++) {
       for (var fx = fa; fx <= fb; fx++) {
-        drawFeature(w, featureAt(self, self.seed, fx, fz));
+        drawFeature(w, featureAt(self, self.seed, fx, fz), self);
       }
     }
     /* edits replay last so carves survive decoration + regeneration */

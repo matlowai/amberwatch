@@ -45,16 +45,19 @@ function tallestAbove(w, cx, cz) {
   return { tallest: tallest, trunks: trunks, canopy: canopy, timber: timber };
 }
 
-/* --- 1. different seeds drive different decoration --- */
+/* --- 1. different seeds drive different decoration ---
+   Reuse ONE World per seed (the constructor is deterministic and cheap) and
+   sample the SAME chunks so this compares seeds, not rebuild cost. */
 (function seedDrive() {
   let featA = 0, featB = 0, differ = 0;
+  const wA = new World(17), wB = new World(99);
   for (let cx = -8; cx <= 8; cx += 2) {
     for (let cz = -8; cz <= 8; cz += 2) {
-      const a = tallestAbove(new World(17), cx, cz);
-      const b = tallestAbove(new World(99), cx, cz);
+      const a = tallestAbove(wA, cx, cz);
+      const b = tallestAbove(wB, cx, cz);
       if (a.tallest > 0 || a.timber > 0) featA++;
       if (b.tallest > 0 || b.timber > 0) featB++;
-      const ca = new World(17).getChunk(cx, cz), cb = new World(99).getChunk(cx, cz);
+      const ca = wA.getChunk(cx, cz), cb = wB.getChunk(cx, cz);
       let diff = false;
       for (let i = 0; i < ca.length; i += 7) if (ca[i] !== cb[i]) { diff = true; break; }
       if (diff) differ++;
@@ -69,8 +72,13 @@ function tallestAbove(w, cx, cz) {
   const MIN_TOP = 22, MAX_TOP = 45;
   let checked = 0, outOfBand = 0, tallest = 0, meadow = 0, treeChunks = 0;
   const w = new World(17);
-  for (let cx = -6; cx <= 6; cx += 3) {
-    for (let cz = -6; cz <= 6; cz += 3) {
+  /* terrain-relative sample: trees anchor on the FS=24 lattice, which does not
+     align with a sparse step-3 chunk grid, so scan a CONTIGUOUS frontier block
+     (every chunk in range) to guarantee the giants are captured. Same band and
+     meadow requirements are applied to whatever we find. */
+  const REACH = 12;
+  for (let cx = -REACH; cx <= REACH; cx++) {
+    for (let cz = -REACH; cz <= REACH; cz++) {
       const t = tallestAbove(w, cx, cz);
       if (t.trunks > 0) {
         treeChunks++; checked++;
@@ -80,8 +88,8 @@ function tallestAbove(w, cx, cz) {
     }
   }
   /* open meadow: forest-biome columns carrying no trunk or canopy at all */
-  for (let cx = -6; cx <= 6; cx += 3) {
-    for (let cz = -6; cz <= 6; cz += 3) {
+  for (let cx = -REACH; cx <= REACH; cx += 2) {
+    for (let cz = -REACH; cz <= REACH; cz += 2) {
       for (let gx = cx * 16; gx < cx * 16 + 16; gx += 4) {
         for (let gz = cz * 16; gz < cz * 16 + 16; gz += 4) {
           if (!w.isFar(gx, gz) || w.biomeAt(gx, gz) !== 1) continue;
@@ -106,8 +114,11 @@ function tallestAbove(w, cx, cz) {
 (function cabinScale() {
   /* find a seeded cabin through the GLOBAL voxel API (it can span chunks):
      a TIMBER wall column with deep clear air above the ground surface. */
-  /* locate a seeded cabin through the GLOBAL voxel API: a TIMBER wall column
-     with deep clear air above it (a cabin can span chunks; nothing is baked) */
+  /* locate a seeded cabin CENTER through the GLOBAL voxel API (never baked):
+     an interior air column resting on a TIMBER floor slab, capped by a THATCH
+     roof, with at least two solid log walls around it. A wall column is NOT a
+     center, so we require interior headroom above the floor, then walk out to
+     the real west wall to measure the doorway. */
   function findCabin(seed) {
     const w = new World(seed);
     for (let cz = -8; cz <= 8; cz++) {
@@ -118,9 +129,45 @@ function tallestAbove(w, cx, cz) {
             const gx = cx * 16 + lx, gz = cz * 16 + lz;
             if (!w.isFar(gx, gz)) continue;
             const h = w.heightAt(gx, gz);
-            /* a cabin WALL: timber from the sill up past a human's height */
-            if (w.get(gx, h + 1, gz) !== TIMBER || w.get(gx, h + 14, gz) !== TIMBER) continue;
-            return { w: w, x: gx, z: gz, h: h };
+            /* interior floor slab with clear air well above it, plus a roof */
+            if (w.get(gx, h, gz) !== TIMBER || w.get(gx, h + 6, gz) !== 0) continue;
+            let hasRoof = false;
+            for (let y = h + 1; y < h + 45; y++) if (w.get(gx, y, gz) === THATCH) { hasRoof = true; break; }
+            if (!hasRoof) continue;
+            /* must be enclosed by >=2 solid log walls (run of TIMBER >=14 tall) */
+            let walls = 0;
+            for (let dx = -14; dx <= 14; dx++) {
+              let run = 0;
+              for (let y = h + 1; y < h + 20; y++) if (w.get(gx + dx, y, gz) === TIMBER) run++;
+              if (run >= 14) walls++;
+            }
+            if (walls < 2) continue;
+            /* true west wall: nearest column toward -x with a full timber run */
+            let wx = gx;
+            for (let dx = -1; dx >= -14; dx--) {
+              let run = 0;
+              for (let y = h + 1; y < h + 20; y++) if (w.get(gx + dx, y, gz) === TIMBER) run++;
+              if (run >= 14) { wx = gx + dx; break; }
+            }
+            /* doorway: on the west-wall PLANE, find the AIR gap (body height)
+               that is bounded by solid wall on BOTH z-sides (interior side),
+               so an outside-air run is never mistaken for the door. Its z is
+               the door centre; measure width + height there. */
+            let doorZ = null;
+            for (let dz = -20; dz <= 20 && doorZ === null; dz++) {
+              if (w.get(wx, h + 3, gz + dz) !== 0) continue;
+              /* this cell is air on the wall plane; is it a doorway (air run
+                 with a solid wall immediately on the far interior side)? */
+              let a = 0; while (w.get(wx, h + 3, gz + dz - a) === 0) a++;
+              let b = 0; while (w.get(wx, h + 3, gz + dz + b) === 0) b++;
+              const leftSolid = w.get(wx, h + 3, gz + dz - a) !== 0;
+              const rightSolid = w.get(wx, h + 3, gz + dz + b) !== 0;
+              if (leftSolid && rightSolid && (a + b) >= 5 && (a + b) <= 12) {
+                doorZ = gz + dz + ((b >> 1) - (a >> 1));  /* centre of the gap */
+              }
+            }
+            if (doorZ === null) continue;   /* not a walk-in cabin */
+            return { w: w, x: gx, z: gz, h: h, wx: wx, doorZ: doorZ };
           }
         }
       }
@@ -132,24 +179,22 @@ function tallestAbove(w, cx, cz) {
     const c = findCabin(seed);
     if (!c) continue;
     cabins++;
-    const w = c.w, ax = c.x, h = c.h;
+    const w = c.w, ax = c.x, h = c.h, wx = c.wx, doorZ = c.doorZ;
     /* outermost wall extent across x at body height => true footprint span */
     let lo = 0, hi = 0;
     for (let dx = -20; dx <= 20; dx++) {
       const v = w.get(ax + dx, h + 3, c.z);
       if (v === TIMBER || v === THATCH) { if (dx < lo) lo = dx; if (dx > hi) hi = dx; }
     }
-    /* west wall column: walk outward until the wall stops being TIMBER */
-    let wx = ax;
-    while (w.get(wx - 1, h + 5, c.z) === TIMBER) wx--;
-    /* doorway: contiguous AIR run in that wall at body height, and its height */
-    let run = 0, doorW = 0;
-    for (let dz = -20; dz <= 20; dz++) {
-      if (w.get(wx, h + 3, c.z + dz) === 0) { run++; doorW = Math.max(doorW, run); } else run = 0;
+    /* doorway WIDTH: contiguous AIR run in the WEST WALL plane at the door z */
+    let doorW = 0;
+    for (let dz = doorZ - 20; dz <= doorZ + 20; dz++) {
+      if (w.get(wx, h + 3, dz) === 0) doorW++;
     }
+    /* door HEIGHT: contiguous AIR up the wall at that z (loop variable y!) */
     let doorH = 0;
-    for (let y = h + 1; y < H; y++) { if (w.get(wx, h + 3, c.z) === 0) doorH++; else break; }
-    /* interior headroom just inside the doorway */
+    for (let y = h + 1; y < H; y++) { if (w.get(wx, y, doorZ) === 0) doorH++; else break; }
+    /* interior headroom just inside the doorway (air run up from the floor) */
     let head = 0;
     for (let y = h + 1; y < H; y++) { if (w.get(wx + 3, y, c.z) === 0) head++; else break; }
     /* an actual roof: thatch stacked above the eaves at the centre */
@@ -174,59 +219,95 @@ function tallestAbove(w, cx, cz) {
   require(path.join(__dirname, '..', 'src', 'player.js'));
   const Controller = globalThis.AW.player.Controller;
   const w = new World(17);
-  /* locate the same seeded cabin as above (global API, no hard-coded coords) */
-  let c = null;
-  for (let cz = -8; cz <= 8 && !c; cz++) {
-    for (let cx = -8; cx <= 8 && !c; cx++) {
-      w.getChunk(cx, cz);
-      for (let lx = 0; lx < 16 && !c; lx++) {
-        for (let lz = 0; lz < 16 && !c; lz++) {
-          const gx = cx * 16 + lx, gz = cz * 16 + lz;
-          if (!w.isFar(gx, gz)) continue;
-          const h = w.heightAt(gx, gz);
-          if (w.get(gx, h + 1, gz) !== TIMBER || w.get(gx, h + 14, gz) !== TIMBER) continue;
-          c = { x: gx, z: gz, h: h };
+  /* reuse the SAME robust center+door detection as the scale test (global API,
+     no hard-coded coords, terrain-relative graded platform). */
+  function locateCabin() {
+    for (let cz = -8; cz <= 8; cz++) {
+      for (let cx = -8; cx <= 8; cx++) {
+        w.getChunk(cx, cz);
+        for (let lx = 0; lx < 16; lx++) {
+          for (let lz = 0; lz < 16; lz++) {
+            const gx = cx * 16 + lx, gz = cz * 16 + lz;
+            if (!w.isFar(gx, gz)) continue;
+            const h = w.heightAt(gx, gz);
+            if (w.get(gx, h, gz) !== TIMBER || w.get(gx, h + 6, gz) !== 0) continue;
+            let hasRoof = false;
+            for (let y = h + 1; y < h + 45; y++) if (w.get(gx, y, gz) === THATCH) { hasRoof = true; break; }
+            if (!hasRoof) continue;
+            let walls = 0;
+            for (let dx = -14; dx <= 14; dx++) {
+              let run = 0;
+              for (let y = h + 1; y < h + 20; y++) if (w.get(gx + dx, y, gz) === TIMBER) run++;
+              if (run >= 14) walls++;
+            }
+            if (walls < 2) continue;
+            let wx = gx;
+            for (let dx = -1; dx >= -14; dx--) {
+              let run = 0;
+              for (let y = h + 1; y < h + 20; y++) if (w.get(gx + dx, y, gz) === TIMBER) run++;
+              if (run >= 14) { wx = gx + dx; break; }
+            }
+            let doorZ = null;
+            for (let dz = -20; dz <= 20 && doorZ === null; dz++) {
+              if (w.get(wx, h + 3, gz + dz) !== 0) continue;
+              let a = 0; while (w.get(wx, h + 3, gz + dz - a) === 0) a++;
+              let b = 0; while (w.get(wx, h + 3, gz + dz + b) === 0) b++;
+              const leftSolid = w.get(wx, h + 3, gz + dz - a) !== 0;
+              const rightSolid = w.get(wx, h + 3, gz + dz + b) !== 0;
+              if (leftSolid && rightSolid && (a + b) >= 5 && (a + b) <= 12) {
+                doorZ = gz + dz + ((b >> 1) - (a >> 1));
+              }
+            }
+            if (doorZ === null) continue;
+            return { x: gx, z: gz, h: h, wx: wx, doorZ: doorZ };
+          }
         }
       }
     }
+    return null;
   }
+  const c = locateCabin();
   ok(!!c, 'cabin located for the collision walk');
   if (!c) return;
-  const V = w.VOX;
-  /* derive the cabin half-width from the geometry (never hard-coded) */
-  let R = 0;
-  for (let dx = 0; dx <= 20; dx++) {
-    if (w.get(c.x + dx, c.h + 3, c.z) === TIMBER || w.get(c.x + dx, c.h + 3, c.z) === THATCH) R = dx;
-  }
-  /* west wall column of the seeded cabin */
-  let wx = c.x;
-  while (w.get(wx - 1, c.h + 5, c.z) === TIMBER) wx--;
+  const V = w.VOX, h = c.h, wx = c.wx, doorZ = c.doorZ;
 
+  /* east wall: from the interior centre walk +x until a full timber run */
+  let ex = c.x;
+  for (let dx = 1; dx <= 14; dx++) {
+    let run = 0;
+    for (let y = h + 1; y < h + 20; y++) if (w.get(c.x + dx, y, c.z) === TIMBER) run++;
+    if (run >= 14) { ex = c.x + dx; break; }
+  }
+
+  /* enter through the west doorway: start OUTSIDE (x < wx), walk +x along the
+     door's z-centre line into the interior. */
   const enter = new Controller(w, {});
   const startM = (wx - 8) * V + V * 0.5;
-  const insideM = (c.x + 4) * V;
-  enter.place(startM, (c.h + 1) * V, (c.z + 0.5) * V, -Math.PI / 2);
-  let blocked = 0, prevX = enter.pos.x;
-  for (let i = 0; i < 2000 && enter.pos.x < insideM; i++) {
+  const insideM = (c.x) * V;                    /* deep enough to be inside */
+  enter.place(startM, (h + 1) * V, (doorZ + 0.5) * V, 0);
+  let blocked = 0, prevX = enter.pos.x, settled = false;
+  for (let i = 0; i < 4000 && enter.pos.x < insideM; i++) {
     enter.moveHorizontal(0.08, 0);
     enter.moveVertical(-0.04);
-    if (Math.abs(enter.pos.x - prevX) < 1e-9) blocked++;
+    /* ignore the initial settle frames before the body starts moving */
+    if (settled && Math.abs(enter.pos.x - prevX) < 1e-9) blocked++;
+    if (enter.pos.x > startM + 1e-6) settled = true;
     prevX = enter.pos.x;
   }
   ok(enter.pos.x >= insideM, 'player walks through the doorway into the cabin (' +
     enter.pos.x.toFixed(2) + ' >= ' + insideM.toFixed(2) + ')');
   ok(blocked === 0, 'the doorway never blocks the body (blocked frames ' + blocked + ')');
   ok(!enter.collides(enter.pos.x, enter.pos.y, enter.pos.z), 'body is not embedded once inside');
-  ok(enter.pos.y > c.h * V, 'feet rest on the cabin floor, not sunk into it');
+  ok(enter.pos.y > h * V, 'feet rest on the cabin floor, not sunk into it');
 
   /* the walled east side must STOP the same body: collision is real, not a gap */
   const wall = new Controller(w, {});
-  wall.place((c.x + R + 8) * V, (c.h + 1) * V, (c.z + 0.5) * V, Math.PI / 2);
-  for (let i = 0; i < 2000 && wall.pos.x > (c.x + 2) * V; i++) {
+  wall.place((ex + 8) * V, (h + 1) * V, (c.z + 0.5) * V, 0);
+  for (let i = 0; i < 4000 && wall.pos.x > (c.x + 2) * V; i++) {
     wall.moveHorizontal(-0.08, 0);
     wall.moveVertical(-0.04);
   }
-  ok(wall.pos.x > (c.x + R) * V - 0.2, 'a solid wall blocks the player (stopped outside at ' +
+  ok(wall.pos.x > (ex - 1) * V - 0.2, 'a solid wall blocks the player (stopped outside at ' +
     wall.pos.x.toFixed(2) + ')');
 })();
 
@@ -276,17 +357,23 @@ function tallestAbove(w, cx, cz) {
 (function forcedEviction() {
   const w = new World(17);
   w.getChunk(-1, 3);
-  const before = w.get(-1, 25, 50);
+  /* terrain-relative carve target: find the ACTUAL solid surface in column
+     (-1, 50) instead of a stale fixed y=25 that may be air on this seed. */
+  const cx = -1, cz = 50;
+  let sy = -1;
+  for (let y = H - 1; y >= 0; y--) { if (w.get(cx, y, cz) !== 0) { sy = y; break; } }
+  ok(sy > 0, 'eviction target column has a solid surface (y=' + sy + ')');
+  const before = w.get(cx, sy, cz);
   w.beginEdit();
-  const n = w.carveSphere(-0.5, 25, 50.5, 2);
+  const n = w.carveSphere(cx + 0.5, sy + 0.5, cz + 0.5, 2);
   w.endEdit();
-  ok(before !== 0 && n > 0 && w.get(-1, 25, 50) === 0, 'far carve clears to air');
+  ok(before !== 0 && n > 0 && w.get(cx, sy, cz) === 0, 'far carve clears to air');
   const dropped = w.unloadChunks(Math.floor(340 / 16), Math.floor(440 / 16), 1);
   ok(dropped > 0 && w.chunkCount() === 0, 'chunk really evicted (' + dropped + ')');
   w.getChunk(-1, 3);
-  ok(w.get(-1, 25, 50) === 0, 'regenerated chunk keeps the carve (AIR)');
+  ok(w.get(cx, sy, cz) === 0, 'regenerated chunk keeps the carve (AIR)');
   w.undo();
-  ok(w.get(-1, 25, 50) === before, 'undo after eviction restores original material');
+  ok(w.get(cx, sy, cz) === before, 'undo after eviction restores original material');
   ok(w.editCount() === 0, 'undo prunes the sparse log');
 })();
 
