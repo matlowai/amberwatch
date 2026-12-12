@@ -162,5 +162,68 @@ if (det) {
 }
 ok(det, 'mesh rebuild is deterministic');
 
+/* --- 5. streaming overworld: negative coords, eviction persistence, memory bound --- */
+function streamCheck() {
+  const a = new World(17), b = new World(17);
+  /* negative-coord chunk addressing works and is seed-deterministic */
+  const ca = a.getChunk(-1, 3), cb = b.getChunk(-1, 3);
+  let nz = true;
+  for (let i = 0; i < ca.length; i += 13) if (ca[i] !== cb[i]) { nz = false; break; }
+  ok(ca.length === 16 * H * 16, 'far chunk buffer is 16 x H x 16');
+  ok(nz, 'negative-coord chunks regenerate identically per seed');
+  /* heights vary between seeds outside the valley */
+  const c1 = new World(17), c2 = new World(99);
+  let varied = 0;
+  for (let cx = -6; cx <= 6; cx += 3) {
+    for (let cz = -6; cz <= 6; cz += 3) {
+      const ha = c1.heightAt(cx * 16 + 8, cz * 16 + 8);
+      const hb = c2.heightAt(cx * 16 + 8, cz * 16 + 8);
+      if (ha !== hb) varied++;
+    }
+  }
+  ok(varied >= 8, 'distant terrain varies across seeds (' + varied + ' sampled columns)');
+
+  /* the real eviction assertion: carve, UNLOAD the chunk, regenerate.
+     The sparse edit log must replay the EDITED column, not old materials. */
+  const e = new World(17);
+  e.getChunk(-1, 3);
+  const beforeCarve = e.get(-1, 25, 50);
+  e.beginEdit();
+  const nCarved = e.carveSphere(-0.5, 25, 50.5, 2);
+  e.endEdit();
+  ok(beforeCarve !== 0, 'target column starts solid');
+  ok(nCarved > 0 && e.get(-1, 25, 50) === 0, 'far carve clears the voxel to air');
+  const dropped = e.unloadChunks(Math.floor(340 / 16), Math.floor(440 / 16), 1);
+  ok(dropped > 0 && e.chunkCount() === 0, 'far chunks are really evicted (' + dropped + ' dropped)');
+  const rc = e.getChunk(-1, 3);
+  ok(rc === e.getChunk(-1, 3), 'regenerated chunk is resident');
+  ok(e.get(-1, 25, 50) === 0, 'EVICTED-THEN-REGENERATED chunk keeps the carve (AIR)');
+
+  /* undo across eviction still restores the exact pre-carve material */
+  e.undo();
+  ok(e.get(-1, 25, 50) === beforeCarve, 'undo after eviction restores the original material');
+  ok(e.editCount() === 0, 'undo prunes its sparse log entries');
+
+  /* bounded residency: budget caps resident chunk data */
+  const m = new World(1234);
+  for (let cz = -12; cz <= 12; cz++) for (let cx = -12; cx <= 12; cx++) m.getChunk(cx, cz);
+  ok(m.chunkCount() <= m._chunkBudget,
+    'residency stays bounded (' + m.chunkCount() + ' <= ' + m._chunkBudget + ')');
+
+  /* streaming tick generates + unloads without unbounded growth */
+  const st = new World(1234);
+  let maxMesh = 0;
+  for (let i = 0; i < 40; i++) {
+    const r = st.updateChunks({ x: (i * 40) * st.VOX, z: 20 * st.VOX }, { genBudget: 3, keepRadius: 5 });
+    st._chunks.forEach(function () { maxMesh = Math.max(maxMesh, st._chunks.size); });
+    ok(r.generated >= 0, 'streaming tick reports progress');
+    if (i > 3) break;
+  }
+  ok(maxMesh > 0 && maxMesh <= st._chunkBudget, 'streaming window stays bounded (' + maxMesh + ')');
+  ok(st.isFar(-24, -24) && st.heightAt(-24, -24) >= 1 && st.heightAt(-24, -24) < H,
+    'far negative columns yield valid heights');
+}
+streamCheck();
+
 console.log(`world.test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

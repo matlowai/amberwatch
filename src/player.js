@@ -12,6 +12,7 @@
 (function (g) {
   'use strict';
   var AW = g.AW = g.AW || {};
+  var MW = AW.world;
 
   /* ---------------- pure physics controller ---------------- */
   /* positions/velocities are METERS; world.get takes VOXEL coords. */
@@ -280,14 +281,21 @@
 
     /* ---- carving + persistence ---- */
     var STORE_KEY = 'amberwatch.swings.v1';
+    /* One storage namespace per world seed, so ?seed=17 and ?seed=99 never
+       share carves. The default seed keeps the original bare key so existing
+       saves (and their tests) keep working unchanged. */
+    function storeKey() {
+      var s = world.seed;
+      return (s === MW.SEED) ? STORE_KEY : (STORE_KEY + '.seed' + s);
+    }
     function loadLog() {
       try {
-        var raw = g.localStorage && g.localStorage.getItem(STORE_KEY);
+        var raw = g.localStorage && g.localStorage.getItem(storeKey());
         return raw ? JSON.parse(raw) : [];
       } catch (e) { return []; }
     }
     function saveLog(log) {
-      try { if (g.localStorage) g.localStorage.setItem(STORE_KEY, JSON.stringify(log)); }
+      try { if (g.localStorage) g.localStorage.setItem(storeKey(), JSON.stringify(log)); }
       catch (e) { /* storage full/unavailable: non-fatal */ }
     }
 
@@ -315,7 +323,10 @@
       for (var t = 0; t <= REACH; t += step) {
         var mx = e.x + d.x * t, my = e.y + d.y * t, mz = e.z + d.z * t;
         var vx = Math.floor(mx / v), vy = Math.floor(my / v), vz = Math.floor(mz / v);
-        if (vx < 0 || vy < 0 || vz < 0 || vx >= world.W || vy >= world.H || vz >= world.D) break;
+        /* Only the vertical axis is bounded: the overworld is infinite in x/z,
+           including negative coords (far chunks load-on-read via world.get).
+           Sky and bedrock end the march. */
+        if (vy < 0 || vy >= world.H) break;
         if (world.get(vx, vy, vz) !== 0) {
           /* refine to the hit surface */
           return { x: vx, y: vy, z: vz, mat: world.get(vx, vy, vz), hit: true };

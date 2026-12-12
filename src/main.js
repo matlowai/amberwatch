@@ -19,7 +19,18 @@
   var AW = g.AW = g.AW || {};
   var MW = AW.world;
 
-  var world = new MW.World();
+  /* ---- seed selection: ?seed=NN in the URL, else the baked default.
+     Every seed gets its own storage namespace so carves never cross-contaminate. */
+  var SEED = (function () {
+    try {
+      var q = (g.location && g.location.search) || '';
+      var m = /[?&]seed=(-?\d+)/.exec(q);
+      if (m) { var n = parseInt(m[1], 10); if (isFinite(n)) return n | 0; }
+    } catch (e) { /* file:// or sandboxed: fall back */ }
+    return MW.SEED;
+  })();
+
+  var world = new MW.World(SEED);
   var VOX = world.VOX;
 
   /* ---- golden-hour palette ---- */
@@ -105,11 +116,12 @@
 
   var terrainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
 
-  var chunkMeshes = new Map(); // chunk key -> THREE.Mesh
+  var chunkMeshes = new Map(); // valley chunk key -> THREE.Mesh
 
   function chunkKey(cx, cz) { return cz * MW.CX + cx; }
 
   function rebuildChunk(key) {
+    /* numeric keys are valley chunks; the valley grid is baked, not streamed */
     var cx = key % MW.CX, cz = (key / MW.CX) | 0;
     var geo = AW.mesh.build(world, cx, cz);
     var mesh = chunkMeshes.get(key);
@@ -130,13 +142,37 @@
 
   function rebuildDirty() {
     if (world.dirty.size === 0) return;
-    world.dirty.forEach(rebuildChunk);
-    world.dirty.clear();
+    /* only service valley keys here; "cx,cz" string keys belong to the streamer */
+    var keys = [];
+    world.dirty.forEach(function (kk) { if (typeof kk === 'number') keys.push(kk); });
+    for (var i = 0; i < keys.length; i++) rebuildChunk(keys[i]);
+    if (keys.length === world.dirty.size) {
+      world.dirty.clear();
+    } else {
+      keys.forEach(function (kk) { world.dirty.delete(kk); });
+    }
   }
 
-  /* initial full build */
+  /* initial full build of the baked valley (keys 0..CX*CZ-1) */
   for (var k = 0; k < MW.CX * MW.CZ; k++) world.dirty.add(k);
   rebuildDirty();
+
+  /* ---- overworld streaming: hand the streamed chunks to AW.stream.
+     The host keeps ownership of the valley meshes only; stream.js owns every
+     "cx,cz" overworld chunk (any integer coords incl. negative), builds them
+     nearest-first under a per-frame budget, and unloads far data (edits live
+     on in world._edits and replay on regeneration). ---- */
+  var streamer = AW.stream ? AW.stream.install(world, {
+    scene: scene,
+    material: terrainMat,
+    keepRadius: 5,
+    genBudget: 3,
+    meshBudget: 4,
+    /* read the host's already-built valley mesh so the two owners never
+       collide; stream builds its own meshes for streamed chunks */
+    meshOf: function (valleyKeyNum) { return chunkMeshes.get(valleyKeyNum); },
+    canOwn: function () { return null; }
+  }) : null;
 
   /* ---- first-person player: stands on the spawn voxel, gazes at the
      citadel. The axe swings, carves spheres of cells, Z undoes. ---- */
@@ -176,6 +212,7 @@
     var k = e.key.toLowerCase();
     if (k === 'p') toggleOverlay();
     if (k === 'h') toggleCleanView();
+    if (k === 't') travelFrontier();
   });
 
   /* ---- clean view: H hides the title + controls chrome for a pure vista ---- */
@@ -224,6 +261,12 @@
     if (d < 0) d = 0;
     t0 += d;
     if (player) player.update(d);
+    /* stream the overworld around wherever the player actually is, nearest-first
+       and budgeted, then remesh whatever valley edits landed this frame */
+    if (streamer) {
+      var pp = player ? player.controller.pos : world.spawn;
+      streamer.update({ x: pp.x / VOX, z: pp.z / VOX });
+    }
     rebuildDirty();
     if (sky) sky.update(t0);
     if (water && water.reflector) water.reflector.update(renderer, scene, camera);
@@ -235,7 +278,11 @@
         'pos   ' + p.x.toFixed(2) + ', ' + p.y.toFixed(2) + ', ' + p.z.toFixed(2) + ' m\n' +
         'vox   ' + (p.x / VOX).toFixed(0) + ', ' + (p.y / VOX).toFixed(0) + ', ' + (p.z / VOX).toFixed(0) + '\n' +
         'ground ' + st.grounded + '  fly ' + st.flying + '  swim ' + st.inWater + '\n' +
-        'swings ' + st.swings + '  debris ' + st.debris + '  chunks ' + chunkMeshes.size;
+        'swings ' + st.swings + '  debris ' + st.debris + '  chunks ' + chunkMeshes.size + '\n' +
+        'seed  ' + world.seed + '  ' +
+        (streamer ? ('stream ' + streamer.meshCount() + ' meshes, ' +
+          world.chunkCount() + ' resident, ' + world.editCount() + ' edits')
+          : 'stream off');
     }
     renderer.render(scene, camera);
   }
@@ -268,6 +315,28 @@
     }
   };
 
+  /* ---- travel-to-frontier (T): jump the player out to a far overworld column
+     so streaming, picking, collision and editing past every boundary (including
+     negative coords) can be exercised directly. Deterministic target so tests
+     can assert on it; flight is left off so gravity/feet-rest are really
+     tested against streamed terrain. ---- */
+  var FRONTIER = { cx: -14, cz: -9 };
+  function frontierTarget() {
+    var x = FRONTIER.cx * 16 + 8, z = FRONTIER.cz * 16 + 8;
+    var h = world.heightAt(x, z);
+    return { x: x, z: z, y: h + 1 };
+  }
+  function travelFrontier() {
+    if (!player) return null;
+    var t = frontierTarget();
+    player.controller.setFly ? player.controller.setFly(true) : (player.controller.flying = true);
+    player.controller.place(t.x * VOX, t.y * VOX, t.z * VOX, 0.6);
+    player.controller.flying = false;
+    player.controller.vel.y = 0;
+    if (player.sync) player.sync();
+    return t;
+  }
+
   AW.game = {
     world: world, scene: scene, camera: camera, renderer: renderer,
     spawn: world.spawn, player: player,
@@ -279,6 +348,10 @@
     rebuildDirty: rebuildDirty,
     undo: function () { return player ? player.undo() : world.undo(); },
     frame: frame,
+    streamer: streamer,
+    seed: world.seed,
+    frontier: frontierTarget,
+    travelFrontier: travelFrontier,
     sky: sky, mountains: mountains, water: waterApi,
     setView: function (name) { if (VIEWS[name]) VIEWS[name](); },
     toggleOverlay: toggleOverlay,
@@ -286,6 +359,10 @@
     stats: function () {
       return {
         chunks: chunkMeshes.size,
+        streamChunks: streamer ? streamer.meshCount() : 0,
+        resident: world.chunkCount(),
+        edits: world.editCount(),
+        seed: world.seed,
         shadow: sun.shadow.mapSize.width,
         reflections: water && water.reflector ? water.passes : 0
       };

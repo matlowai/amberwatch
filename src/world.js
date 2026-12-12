@@ -570,9 +570,13 @@
     return true;
   };
 
-  /* record one voxel edit in the persistent sparse log (old value) */
-  World.prototype._logEdit = function (x, y, z, oldVal) {
-    this._edits.set(uk(x, y, z), oldVal);
+  /* Record one voxel edit in the persistent sparse log. The log stores the
+     NEW (post-edit) voxel value: it is the replay source when a chunk is
+     regenerated after eviction, so replay must restore the EDITED column, not
+     the pre-edit material. The pre-edit value lives in the undo batch
+     (`far[].old`) for exact rollback. */
+  World.prototype._logEdit = function (x, y, z, newVal) {
+    this._edits.set(uk(x, y, z), newVal);
   };
 
   World.prototype.idx = function (x, y, z) { return (y * D + z) * W + x; };
@@ -640,7 +644,7 @@
             var f = this.get(x, y, z);
             if (f === 0) continue;
             this.set(x, y, z, 0);
-            this._eFar.push({ x: x, y: y, z: z, old: f });
+            this._eFar.push({ x: x, y: y, z: z, old: f, next: 0 });
             this.markDirty(x, z);
             continue;
           }
@@ -679,7 +683,8 @@
       far: far.slice()
     });
     for (var k = 0; k < far.length; k++) {
-      this._logEdit(far[k].x, far[k].y, far[k].z, far[k].old);
+      /* log the NEW value: replay after eviction restores the carved column */
+      this._logEdit(far[k].x, far[k].y, far[k].z, far[k].next);
     }
     var n = this._eN + far.length;
     this._eIdx = null; this._eVal = null; this._eN = 0;   // drop scratch capacity
@@ -703,9 +708,10 @@
       var e = b.far[f];
       this.set(e.x, e.y, e.z, e.old);
       var key = uk(e.x, e.y, e.z);
-      /* the log holds the pre-carve value; if no newer edit superseded it,
-         removing the entry restores the pristine generated column */
-      if (this._edits.get(key) === e.old) this._edits.delete(key);
+      /* the sparse log holds the NEW (post-edit) value; if this batch is still
+         the newest edit for that voxel, drop the entry so a regenerated chunk
+         replays the pristine generated column */
+      if (this._edits.get(key) === e.next) this._edits.delete(key);
       this.markDirty(e.x, e.z);
     }
     return b.idx.length + b.far.length;
