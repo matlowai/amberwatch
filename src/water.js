@@ -162,6 +162,11 @@
         texMat.copy(bias).multiply(mirror.projectionMatrix).multiply(mirror.matrixWorldInverse);
       }
 
+      /* stage 4: when the viewer is under the surface (first-person swim) a
+         mirrored camera is meaningless - skip the pass and keep the previous
+         texture instead of re-rendering the scene. */
+      if (camera.position.y < y - 0.02) return false;
+
       renderer.getDrawingBufferSize(size);
       var rw = Math.max(2, Math.floor(size.x * res));
       var rh = Math.max(2, Math.floor(size.y * res));

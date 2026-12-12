@@ -1,13 +1,16 @@
-/* Amberwatch - host: THREE scene, orbit camera, chunk mesh manager, and the
-   stage-3 golden-hour dressing (sky dome, mountain silhouettes, reflective
-   lake). Classic script; expects global THREE (r160) from ../three.min.js and
-   AW.noise / AW.world / AW.sculpt / AW.mesh / AW.sky / AW.mountains / AW.water
-   from sibling scripts. Sculptors run inside World._gen, so the citadel,
-   bridge, paths and flora are in the voxel data before the first mesh build.
-   Opening camera: just off the south overlook, LOOKING AT the citadel so its
-   roofs, the lake and the bridge fill the frame together.
+/* Amberwatch - stage 4 host: THREE scene, FIRST-PERSON player (AW.player),
+   chunk mesh manager, and the stage-3 dressing (sky dome, mountain
+   silhouettes, reflective lake). Classic script; expects global THREE (r160)
+   from ../three.min.js and AW.noise / AW.world / AW.sculpt / AW.mesh /
+   AW.sky / AW.mountains / AW.water / AW.axe / AW.player from sibling
+   scripts.
+   The old orbit camera placed the eye INSIDE the south hill (buried by the
+   terrain it was meant to frame), which is why nothing rendered. The camera
+   is now the player's eyes: it stands on the verified-air spawn voxel and
+   looks straight at the citadel, so the opening frame is the poster view -
+   lake, bridge and castle together - and it walks.
    Public API on window.AW.game:
-     world, scene, camera, renderer, spawn, landmarks, rebuildDirty(),
+     world, scene, camera, renderer, spawn, landmarks, player, rebuildDirty(),
      frame(dt), undo(), setView(preset), stats(). */
 (function (g) {
   'use strict';
@@ -39,12 +42,21 @@
   document.body.appendChild(renderer.domElement);
 
   var camera = new THREE.PerspectiveCamera(
-    52, window.innerWidth / Math.max(1, window.innerHeight), 0.05, 900);
+    62, window.innerWidth / Math.max(1, window.innerHeight), 0.05, 900);
+  scene.add(camera);   /* so the hand-held axe (a camera child) renders */
+
+  /* Opening framing - stand ON the spawn voxel and look straight at the
+     citadel. This is set directly here (not only via the player loop) so the
+     very first frame - and any headless framing check - already sees the
+     lake, the bridge and the castle together instead of inside a hillside. */
+  (function openingFrame() {
+    var sp0 = world.spawn, hl0 = world.headland;
+    camera.position.set(sp0.x * VOX, sp0.y * VOX + 1.5, sp0.z * VOX);
+    camera.lookAt(new THREE.Vector3(hl0.x * VOX, (world.WL + 34) * VOX, hl0.z * VOX));
+  })();
 
   /* ---- lights: warm low sun + cool sky fill + amber bounce ---- */
   var sun = new THREE.DirectionalLight(SUN_COLOR, 2.5);
-  var sunOffset = sunDir.clone().multiplyScalar(70);
-  sun.position.copy(sunOffset);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   sun.shadow.camera.near = 1;
@@ -116,121 +128,116 @@
   for (var k = 0; k < MW.CX * MW.CZ; k++) world.dirty.add(k);
   rebuildDirty();
 
-  /* ---- camera framing: poster composition from near the overlook ----
-     The orbit `target` IS the eye point the player stands at (just above and
-     behind the overlook); theta/phi place the camera BACK along the sight
-     line toward the citadel, so the opening frame is the overlook view and
-     the gaze is guaranteed to hit the castle. */
+  /* ---- first-person player: stands on the spawn voxel, gazes at the
+     citadel. The axe swings, carves spheres of cells, Z undoes. ---- */
+  var player = AW.player ? AW.player.install(scene, camera, world, {
+    dom: renderer.domElement
+  }) : null;
+  if (player && player.sync) player.sync();
+
+  /* keep the shadow frustum centred on the citadel, tightly fitted */
   var hl = world.headland;
-  var sp = world.spawn;
-  var eyeVox = { x: sp.x - 1.5, y: sp.y + 4, z: sp.z + 2.5 };
-  var target = new THREE.Vector3(eyeVox.x * VOX, eyeVox.y * VOX, eyeVox.z * VOX);
-  var aim = new THREE.Vector3(hl.x * VOX, (world.WL + 46) * VOX, hl.z * VOX);
-  var theta = Math.PI * 0.86, phi = 1.14, dist = 30;
-  var dragging = -1, px = 0, py = 0;
-
-  /* orbit angles that put the camera `dist` metres behind the eye point,
-     looking straight at the citadel spires */
-  function overlookFrame() {
-    /* stand ON the overlook summit, a metre back from the spawn marker and a
-       few voxels above it, so the frame is unmistakably the overlook view */
-    target.set((sp.x - 1.0) * VOX, (sp.y + 3.0) * VOX, (sp.z + 1.0) * VOX);
-    var dx = aim.x - target.x, dy = aim.y - target.y, dz = aim.z - target.z;
-    var L = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
-    var hl2 = Math.sqrt(dx * dx + dz * dz);
-    /* poster eye: close enough that the citadel reads large, far enough that
-       the whole lake span and the bridge stay inside the frame */
-    dist = Math.max(4, Math.min(0.30 * hl2, 14));
-    theta = Math.atan2(dx, dz) + Math.PI;
-    phi = Math.acos(Math.max(-1, Math.min(1, -dy / L)));
-    phi = Math.max(0.1, Math.min(1.5, phi));
-    applyCam();
-    camera.lookAt(aim);
-  }
-  overlookFrame();
-
-  function applyCam() {
-    camera.position.set(
-      target.x + dist * Math.sin(phi) * Math.sin(theta),
-      target.y + dist * Math.cos(phi),
-      target.z + dist * Math.sin(phi) * Math.cos(theta));
-    camera.lookAt(target);
-  }
-
-  var el = renderer.domElement;
-  el.addEventListener('mousedown', function (e) { dragging = e.button; px = e.clientX; py = e.clientY; });
-  window.addEventListener('mouseup', function () { dragging = -1; });
-  window.addEventListener('mousemove', function (e) {
-    if (dragging < 0) return;
-    var dx = e.clientX - px, dy = e.clientY - py; px = e.clientX; py = e.clientY;
-    if (dragging === 0) { theta -= dx * 0.005; phi = Math.max(0.1, Math.min(1.55, phi - dy * 0.005)); }
-    else {
-      var f = dist * 0.0016;
-      var fx = Math.sin(theta), fz = Math.cos(theta);
-      target.x -= (fz * dx) * f * -1; target.z += (fx * dx) * f * -1;
-    }
-    applyCam();
-  });
-  el.addEventListener('wheel', function (e) {
-    dist = Math.max(2, Math.min(90, dist * (1 + Math.sign(e.deltaY) * 0.1)));
-    applyCam();
-    e.preventDefault();
-  }, { passive: false });
-  window.addEventListener('resize', function () {
-    camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
-    camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
-  });
-  applyCam();
-
-  /* keep the shadow frustum centred on the citadel and tightly fitted, so the
-     2048 map covers the skyline crisply instead of smearing over the valley */
   function fitShadow() {
     sun.target.position.set(hl.x * VOX, (world.WL + 30) * VOX, hl.z * VOX);
-    sun.position.copy(sunDir).multiplyScalar(110)
-      .add(sun.target.position);
+    sun.position.copy(sunDir).multiplyScalar(110).add(sun.target.position);
     sun.target.updateMatrixWorld();
     sun.shadow.camera.updateProjectionMatrix();
   }
   fitShadow();
 
-  var t0 = 0;
+  /* ---- optional performance / position overlay (P) ---- */
+  var overlay = null, overlayOn = false;
+  function toggleOverlay() {
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.id = 'aw-overlay';
+      overlay.style.cssText = 'position:fixed;top:10px;left:10px;z-index:9;' +
+        'font:11px/1.5 ui-monospace,Menlo,Consolas,monospace;color:#fff6e6;' +
+        'background:rgba(30,20,12,0.55);padding:8px 10px;border-radius:6px;' +
+        'pointer-events:none;white-space:pre;display:none;' +
+        'text-shadow:0 1px 3px rgba(0,0,0,0.5);';
+      document.body.appendChild(overlay);
+    }
+    overlayOn = !overlayOn;
+    overlay.style.display = overlayOn ? 'block' : 'none';
+  }
+  window.addEventListener('keydown', function (e) {
+    if (e.key && e.key.toLowerCase() === 'p') toggleOverlay();
+  });
+
+  /* ---- main loop: player physics -> dirty remesh -> dressing -> render ---- */
+  var t0 = 0, lastMs = 0;
   function frame(dt) {
-    var d = (dt === undefined) ? 0.016 : dt;
+    var d;
+    if (dt !== undefined && dt !== null) {
+      d = dt;
+    } else {
+      var now = (typeof performance !== 'undefined' && performance.now)
+        ? performance.now() / 1000 : 0;
+      d = lastMs ? now - lastMs : 0.016;
+      lastMs = now;
+      if (d > 0.1) d = 0.1;         /* clamp after tab-switch stalls */
+    }
     t0 += d;
+    if (player) player.update(d);
     rebuildDirty();
     if (sky) sky.update(t0);
     if (water && water.reflector) water.reflector.update(renderer, scene, camera);
+    if (overlayOn && overlay) {
+      var st = player ? player.stats() : {};
+      var p = st.pos || { x: 0, y: 0, z: 0 };
+      overlay.textContent =
+        'amberwatch  ' + Math.round(d * 1000) + 'ms\n' +
+        'pos   ' + p.x.toFixed(2) + ', ' + p.y.toFixed(2) + ', ' + p.z.toFixed(2) + ' m\n' +
+        'vox   ' + (p.x / VOX).toFixed(0) + ', ' + (p.y / VOX).toFixed(0) + ', ' + (p.z / VOX).toFixed(0) + '\n' +
+        'ground ' + st.grounded + '  fly ' + st.flying + '  swim ' + st.inWater + '\n' +
+        'swings ' + st.swings + '  debris ' + st.debris + '  chunks ' + chunkMeshes.size;
+    }
     renderer.render(scene, camera);
   }
   renderer.setAnimationLoop(frame);
 
+  /* ---- presets: teleport the player (keeps the same first-person rig) ---- */
+  var sp = world.spawn;
+  function faceCitadel(fromX, fromZ) {
+    return Math.atan2(-(hl.x - fromX), -(hl.z - fromZ));
+  }
   var VIEWS = {
-    poster: overlookFrame,
+    poster: function () {
+      if (!player) return;
+      player.controller.place(sp.x * VOX, sp.y * VOX, sp.z * VOX, faceCitadel(sp.x, sp.z));
+      if (player.sync) player.sync();
+    },
     bridge: function () {
-      target.set(world.bridge.x * VOX, (world.WL + 12) * VOX,
-        (world.bridge.z0 + world.bridge.z1) * 0.5 * VOX);
-      theta = Math.PI * 0.62; phi = 1.18; dist = 22; applyCam();
+      if (!player) return;
+      var b = world.bridge;
+      player.controller.place(b.x * VOX, (b.y + 1) * VOX, (b.z0 + b.z1) * 0.5 * VOX,
+        faceCitadel(b.x, b.z1));
+      if (player.sync) player.sync();
     },
     citadel: function () {
-      target.set(hl.x * VOX, (world.WL + 52) * VOX, hl.z * VOX);
-      theta = Math.PI * 0.92; phi = 1.02; dist = 18; applyCam();
+      if (!player) return;
+      var c = world.citadel;
+      player.controller.place((c.gate.x - 6) * VOX, (c.base + 1) * VOX, c.gate.z * VOX,
+        faceCitadel(c.gate.x - 6, c.gate.z));
+      if (player.sync) player.sync();
     }
   };
 
   AW.game = {
     world: world, scene: scene, camera: camera, renderer: renderer,
-    spawn: world.spawn,
+    spawn: world.spawn, player: player,
     landmarks: {
       headland: world.headland, bridge: world.bridge,
       overlook: world.overlook, path: world.path, waterLevel: world.WL,
       citadel: world.citadel
     },
     rebuildDirty: rebuildDirty,
-    undo: function () { world.undo(); },
+    undo: function () { return player ? player.undo() : world.undo(); },
     frame: frame,
     sky: sky, mountains: mountains, water: waterApi,
     setView: function (name) { if (VIEWS[name]) VIEWS[name](); },
+    toggleOverlay: toggleOverlay,
     stats: function () {
       return {
         chunks: chunkMeshes.size,

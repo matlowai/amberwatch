@@ -220,5 +220,27 @@
     return geo;
   };
 
-  AW.mesh = { build: M_meshBuild };
+  /* representative debris color per material (for swing-chip particles) */
+  function debrisColor(mat) {
+    switch (mat) {
+      case M.GRASS: return 0x4d8a38;
+      case M.DIRT: return 0x5c452e;
+      case M.ROCK: return 0x6b6560;
+      case M.SAND: return 0x8c7d57;
+      case M.CREAM: return 0xc7b894;
+      case M.ROOF: return 0x1d5c6b;
+      case M.GOLD: return 0xd9a92e;
+      case M.SCARLET: return 0xa82220;
+      case M.AMBER: return 0xed9a21;
+      case M.PINE: return 0x174226;
+      case M.TRUNK: return 0x4d3620;
+      case M.MAPLE: return 0xc26114;
+      case M.MEADOW: return 0x5f8c36;
+      case M.TIMBER: return 0x66472a;
+      case M.THATCH: return 0x9e7a38;
+      default: return 0x8a6a44;
+    }
+  }
+
+  AW.mesh = { build: M_meshBuild, debrisColor: debrisColor };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

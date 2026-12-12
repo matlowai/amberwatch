@@ -29,6 +29,18 @@
     background: linear-gradient(90deg, transparent, rgba(255, 233, 200, 0.85), transparent);
   }
   @keyframes aw-rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+  /* compact controls strip: fades in with the title, dims after a while */
+  #aw-controls {
+    position: fixed; left: 0; right: 0; bottom: 1.4vh;
+    text-align: center; pointer-events: none; user-select: none;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: clamp(9px, 1vw, 12px); letter-spacing: 0.08em;
+    color: #ffe9cd; opacity: 0; animation: aw-rise 2.4s 1.4s ease-out forwards;
+    text-shadow: 0 1px 6px rgba(46, 30, 18, 0.6);
+    transition: opacity 2s ease;
+  }
+  #aw-controls.dim { opacity: 0.34 !important; }
+  #aw-controls b { color: #fff6e6; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -37,12 +49,18 @@
   <div class="rule"></div>
   <p>Amber Lake &middot; Autumn Vale</p>
 </div>
+<div id="aw-controls">
+  <b>WASD</b> walk &nbsp;&middot;&nbsp; <b>drag</b> look &nbsp;&middot;&nbsp; <b>click / E</b> swing axe
+  &nbsp;&middot;&nbsp; <b>Space</b> jump &nbsp;&middot;&nbsp; <b>F</b> fly &nbsp;&middot;&nbsp; <b>Z</b> undo
+  &nbsp;&middot;&nbsp; <b>R</b> reset &nbsp;&middot;&nbsp; <b>P</b> stats
+</div>
 
 <!-- host-supplied THREE r160 global -->
 <script src="three.min.js"></script>
 
 <!-- classic scripts, order matters: noise -> world -> sculptors -> mesh
-     -> stage-3 dressing (sky/mountains/water) -> main host -->
+     -> stage-3 dressing (sky/mountains/water) -> stage-4 (axe/player)
+     -> main host -->
 <script src="src/noise.js"></script>
 <script src="src/world.js"></script>
 <script src="src/sculpt.js"></script>
@@ -50,6 +68,15 @@
 <script src="src/sky.js"></script>
 <script src="src/mountains.js"></script>
 <script src="src/water.js"></script>
+<script src="src/axe.js"></script>
+<script src="src/player.js"></script>
 <script src="src/main.js"></script>
+<script>
+  /* dim the controls strip once the player has had a moment to read it */
+  setTimeout(function () {
+    var c = document.getElementById('aw-controls');
+    if (c) c.classList.add('dim');
+  }, 14000);
+</script>
 </body>
 </html>
