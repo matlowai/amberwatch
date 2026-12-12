@@ -151,16 +151,21 @@
 
   /* Build geometry for chunk (cx,cz). Returns THREE.BufferGeometry (indexed)
      or null when fully air. Assumes global THREE r160. */
-  var M_meshBuild = function (world, cx, cz) {
-    var W = world.W, H = world.H, D = world.D, CS = world.CS, data = world.data;
-    var x0 = cx * CS, z0 = cz * CS;
+  var M_meshBuild = function (world, cx, cz, origin) {
+    var W = world.W, H = world.H, D = world.D, CS = world.CS;
+    /* origin: optional chunk footprint origin {x0,z0} for streamed overworld
+       chunks (any integer coords, incl. negative). Defaults to the valley
+       grid (cx*CS, cz*CS). */
+    var x0, z0;
+    if (origin) { x0 = origin.x0; z0 = origin.z0; }
+    else { x0 = cx * CS; z0 = cz * CS; }
     vcount = 0; icount = 0;
     var solid = function (x, y, z) { return world.get(x, y, z) !== 0; };
 
     for (var x = x0; x < x0 + CS; x++) {
       for (var z = z0; z < z0 + CS; z++) {
         for (var y = 0; y < H; y++) {
-          var mat = data[(y * D + z) * W + x];
+          var mat = world.get(x, y, z);
           if (mat === 0) continue;
           for (var d = 0; d < 6; d++) {
             var Dv = DIRS[d], n = Dv.n;
