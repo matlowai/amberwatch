@@ -165,19 +165,35 @@
     if (e.key && e.key.toLowerCase() === 'p') toggleOverlay();
   });
 
+  /* dim the controls strip once the player has had a moment to read it.
+     (Was an inline <script> in index.html; CSP blocks inline timers, so it
+     lives here in the module script instead.) */
+  setTimeout(function () {
+    var c = document.getElementById('aw-controls');
+    if (c) c.classList.add('dim');
+  }, 14000);
+
   /* ---- main loop: player physics -> dirty remesh -> dressing -> render ---- */
-  var t0 = 0, lastMs = 0;
+  var t0 = 0, lastMs = null;
   function frame(dt) {
     var d;
-    if (dt !== undefined && dt !== null) {
-      d = dt;
+    /* setAnimationLoop hands back an ABSOLUTE timestamp in MILLISECONDS
+       (like a rAF argument, e.g. 380900). Convert that to elapsed SECONDS by
+       taking the delta from the previous mark, not the raw value. Tests may
+       still call frame(dt) with an explicit dt already in seconds. */
+    if (typeof dt === 'number' && dt >= 0 && dt < 1e3) {
+      d = dt;                                    /* explicit seconds (tests) */
+      lastMs = (typeof performance !== 'undefined' && performance.now)
+        ? performance.now() : Date.now();
     } else {
-      var now = (typeof performance !== 'undefined' && performance.now)
-        ? performance.now() / 1000 : 0;
-      d = lastMs ? now - lastMs : 0.016;
-      lastMs = now;
-      if (d > 0.1) d = 0.1;         /* clamp after tab-switch stalls */
+      var nowMs = (typeof dt === 'number') ? dt
+        : (typeof performance !== 'undefined' && performance.now)
+          ? performance.now() : Date.now();
+      d = lastMs !== null ? (nowMs - lastMs) / 1000 : 0.016;  /* ms -> seconds */
+      lastMs = nowMs;
     }
+    if (d > 0.1) d = 0.1;           /* clamp after tab-switch stalls */
+    if (d < 0) d = 0;
     t0 += d;
     if (player) player.update(d);
     rebuildDirty();

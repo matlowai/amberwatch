@@ -18,7 +18,7 @@
   var vCap = 1024;
   var pos = new Float32Array(vCap * 3), nor = new Float32Array(vCap * 3);
   var col = new Float32Array(vCap * 3), uvi = new Float32Array(vCap * 2);
-  var ind = new Int32Array(2048);
+  var ind = new Uint32Array(2048);   /* WebGL draw indices must be unsigned */
   var vcount = 0, icount = 0, iCap = 2048;
 
   function grow() {
@@ -29,7 +29,7 @@
     a = new Float32Array(vCap * 3); a.set(col); col = a;
     a = new Float32Array(vCap * 2); a.set(uvi); uvi = a;
     iCap *= 2;
-    a = new Int32Array(iCap); a.set(ind); ind = a;
+    a = new Uint32Array(iCap); a.set(ind); ind = a;
   }
   function ensure(vs, is) {
     if (vcount + vs > vCap || icount + is > iCap) grow();
