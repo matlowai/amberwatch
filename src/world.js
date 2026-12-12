@@ -180,6 +180,8 @@
     if (AW.citadel && AW.citadel.build) AW.citadel.build(this);
     if (AW.bridgeWorks && AW.bridgeWorks.build) AW.bridgeWorks.build(this);
     if (AW.flora && AW.flora.build) AW.flora.build(this);
+    /* foreground art pass: reflecting bay + arched stone crossing + edge foliage */
+    if (AW.bay && AW.bay.build) AW.bay.build(this);
 
     /* ---- the poster overlook: a dedicated scenic vantage ----
        The old spawn stood in a dip flanked by 46-51 voxel ridges that filled

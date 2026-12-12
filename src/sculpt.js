@@ -684,8 +684,268 @@
     put(w, x + hw - 1, topR + 4, z + 1, M.AMBER);
   }
 
+  /* ============ FOREGROUND ART PASS: reflecting bay + arched crossing ============
+     Stage-5 opening art. Carves a broad, SHALLOW turquoise reflecting basin in
+     the lower-centre foreground (between the spawn overlook and the castle) and
+     spans it with a graceful arched stone crossing whose arches stand OPEN over
+     the water. Everything is graded to rest safely above the waterline and the
+     whole pass runs AFTER citadel/bridgeWorks/flora, touching only foreground
+     columns - the reserved bridge, spawn pad, physics volumes and footpath
+     routes are all left exactly as they were. */
+  var bay = {
+    build: function (w) {
+      var M = W_(), N = AW.noise, s = w.seed;
+      var bedY = M.WL - 2;                 /* basin floor (2 voxels under WL) */
+      var waterY = M.WL + 1;               /* surface cap level              */
+
+      /* ---- 1. the reflecting bay: a wide organic foreground basin ---- */
+      /* centre biased toward the castle so the opening frame reads
+         "water in the lower-centre between spawn and citadel" */
+      var bx = Math.round(w.W * 0.545);
+      var bz = Math.round(w.D * 0.715);
+      var rx = 82, rz = 40;                /* half extents (x is the wide axis) */
+      /* the reserved overlook pad (world.sculptOverlook) stands at voxel
+         ~280,292; keep the basin clear of it so the spawn view is intact */
+      var padX = 280, padZ = 292, padKeep = 16;
+
+      /* soft-edged ellipse mask in [-1,1] with a little noise wobble */
+      function bayMask(x, z) {
+        var dx = (x - bx) / rx, dz = (z - bz) / rz;
+        var d = Math.sqrt(dx * dx + dz * dz);
+        /* wobble the rim so the shore is organic, not a perfect ellipse */
+        d += (N.fbm(x * 0.03, z * 0.03, s ^ 0xB471, 2) - 0.5) * 0.16;
+        return d;
+      }
+      function nearPad(x, z) {
+        var ddx = x - padX, ddz = z - padZ;
+        return ddx * ddx + ddz * ddz < padKeep * padKeep;
+      }
+
+      var x0 = Math.max(2, bx - rx - 6), x1 = Math.min(w.W - 3, bx + rx + 6);
+      var z0 = Math.max(2, bz - rz - 6), z1 = Math.min(w.D - 3, bz + rz + 6);
+      for (var z = z0; z <= z1; z++) {
+        for (var x = x0; x <= x1; x++) {
+          var d = bayMask(x, z);
+          if (d > 1.18) continue;                       /* untouched dry land */
+          if (nearPad(x, z)) continue;                  /* never cut the spawn pad */
+          /* 0 at centre rim -> 1 deep inside: grade down to the bed */
+          var inside = Math.max(0, Math.min(1, (1.0 - d) / 0.55));
+          if (inside <= 0) continue;
+          var floor = Math.round(bedY + (1 - inside) * 3);   /* gentle bowl */
+          var t = w.surfaceY(x, z);
+          if (t > floor) {
+            /* excavate down to the bed, then re-cap with sand below the
+               waterline so the shallows read turquoise rather than raw rock */
+            for (var yy = t; yy > floor; yy--) {
+              put(w, x, yy, z, 0);
+            }
+            put(w, x, floor, z, M.SAND);
+            for (var wy = floor + 1; wy <= waterY; wy++) put(w, x, wy, z, M.SAND);
+          }
+          w.markDirty(x, z);
+        }
+      }
+
+      /* ---- 2. the arched stone crossing over the bay ---- */
+      /* A low viaduct crossing the water, aligned N->S (its long axis follows
+         the camera sight-line toward the castle) so it frames the view. */
+      var vx = Math.round(w.W * 0.545);          /* crossing centre x */
+      var deckY = M.WL + 6;                       /* walkable top solid voxel */
+      var czA = Math.round(bz - rz - 6);          /* start on the near bank */
+      var czB = Math.round(bz + rz + 6);          /* end on the far bank   */
+      var halfW = 3;                              /* 7 wide deck, 5 clear     */
+      var arches = 5;
+      var spanZ = czB - czA;
+      var springY = deckY - 8;                    /* arch springing line */
+      var crownY = deckY - 2;                     /* arch crown under deck */
+      var pierZ = [];
+      for (var k = 0; k <= arches; k++) pierZ.push(czA + spanZ * k / arches);
+
+      for (var zz = czA; zz <= czB; zz++) {
+        var onPier = false;
+        for (var k2 = 1; k2 < arches; k2++) {
+          if (Math.abs(zz - Math.round(pierZ[k2])) <= 1) { onPier = true; break; }
+        }
+        /* enclosing bay centre/half-span for the arch curve */
+        var bayC = (czA + czB) * 0.5, bayS = 1;
+        if (!onPier) {
+          for (var k3 = 0; k3 < arches; k3++) {
+            var za = pierZ[k3], zb = pierZ[k3 + 1];
+            if (zz >= za && zz <= zb) { bayC = (za + zb) * 0.5; bayS = Math.max(1, (zb - za) * 0.5 - 1); break; }
+          }
+        }
+        var ground = Math.min(w.surfaceY(vx, zz), deckY);
+        for (var xx = vx - halfW; xx <= vx + halfW; xx++) {
+          if (onPier) {
+            for (var y = ground; y <= deckY; y++) put(w, xx, y, zz, M.ROCK);
+          } else {
+            var tt = Math.max(-1, Math.min(1, (zz - bayC) / bayS));
+            var curve = springY + (crownY - springY) * Math.sqrt(Math.max(0, 1 - tt * tt));
+            /* only build the stone ABOVE the arch curve -> open arch below */
+            for (var y2 = Math.max(ground, Math.ceil(curve)); y2 <= deckY; y2++) {
+              put(w, xx, y2, zz, M.ROCK);
+            }
+          }
+          w.markDirty(xx, zz);
+        }
+        /* low curbs both edges for silhouette + safety */
+        put(w, vx - halfW, deckY + 1, zz, M.CREAM);
+        put(w, vx + halfW, deckY + 1, zz, M.CREAM);
+      }
+      /* deck paving cap + amber lanterns on the piers */
+      for (var zc = czA; zc <= czB; zc++) {
+        for (var xc = vx - halfW; xc <= vx + halfW; xc++) put(w, xc, deckY, zc, M.CREAM);
+      }
+      for (var k4 = 1; k4 < arches; k4++) {
+        var pz = Math.round(pierZ[k4]);
+        put(w, vx - halfW, deckY + 3, pz, M.AMBER);
+        put(w, vx + halfW, deckY + 3, pz, M.AMBER);
+      }
+
+      /* feathered stone ramps blending the deck ends into both banks so the
+         crossing is walkable without a sheer drop (foreground only) */
+      function ramp(zEnd, dirZ) {
+        var stepsN = 10;
+        for (var i = 1; i <= stepsN; i++) {
+          var ft = i / stepsN;
+          var ry = Math.round(deckY - (deckY - M.WL) * ft * ft);  /* ease down */
+          var rzp = zEnd + dirZ * Math.round(i * 2.2);
+          for (var xr = vx - halfW; xr <= vx + halfW; xr++) {
+            if (w.surfaceY(xr, rzp) < ry) {
+              for (var yr = w.surfaceY(xr, rzp) + 1; yr <= ry; yr++) put(w, xr, yr, rzp, M.ROCK);
+              put(w, xr, ry, rzp, M.CREAM);
+            }
+            w.markDirty(xr, rzp);
+          }
+        }
+      }
+      ramp(czA, -1);
+      ramp(czB, +1);
+
+      /* ---- 3. autumn foliage framing the scene edges ---- */
+      /* Dense maples/pines hug the near + side borders of the view so the
+         opening frame is framed by warm autumn colour. The old flora pass
+         already planted trees on the world lattice (STEP 9 with jitter), so
+         planting ON the lattice would almost always collide with an existing
+         trunk/canopy and be skipped - instead we search a jittered lattice
+         and accept any column whose air is still clear, in dense bands along
+         the south, west and east edges. Kept clear of the bay, the crossing
+         deck, the spawn pad and the central castle sight-line. */
+      var spawn = w.spawn, hl = w.headland;
+      function distSeg2(px, pz, ax, az, bx2, bz2) {
+        var dx = bx2 - ax, dz = bz2 - az;
+        var l2 = dx * dx + dz * dz || 1;
+        var tp = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2));
+        var qx = ax + dx * tp - px, qz = az + dz * tp - pz;
+        return Math.sqrt(qx * qx + qz * qz);
+      }
+      var sightA = { x: spawn.x, z: spawn.z }, sightB = { x: hl.x, z: hl.z };
+      /* the poster overlook's eye pad: its own view corridor must stay clear
+         so the framing foliage never blocks the opening frame */
+      var OVx = 280, OVz = 292;
+      function edgePlantable(x, z, airReq) {
+        if (x < 3 || z < 3 || x > w.W - 4 || z > w.D - 4) return false;
+        var t = w.surfaceY(x, z);
+        if (t <= M.WL + 1) return false;                       /* not in water */
+        if (bayMask(x, z) < 1.02) return false;                /* keep the bay open */
+        if (Math.abs(x - vx) < halfW + 5 && z > czA - 12 && z < czB + 12) return false;  /* the crossing */
+        /* sight-line: the poster overlook's own view corridor (eye at the pad
+           toward the citadel) must stay clear; other corridors use 16 */
+        var sightLim = (airReq || 12) < 12 ? 7 : 16;
+        if (distSeg2(x, z, OVx, OVz, sightB.x, sightB.z) < sightLim) return false;
+        if (distSeg2(x, z, sightA.x, sightA.z, sightB.x, sightB.z) < sightLim) return false;
+        if (nearPad(x, z)) return false;                       /* spawn pad */
+        var dh = Math.sqrt((x - hl.x) * (x - hl.x) + (z - hl.z) * (z - hl.z));
+        if (dh < 44) return false;                             /* citadel grounds */
+        /* air above must be clear enough for the new tree: the column must be
+           free of walls/foliage ABOVE its surface (existing slim trunks or
+           canopy skirts are fine - the new trunk simply passes through) */
+        var need = (airReq || 12);
+        for (var ay = t + 1; ay <= t + need; ay++) if (solidAt(w, x, ay, z)) return false;
+        return true;
+      }
+      var planted = 0;
+      /* THREE bands: the immediate foreground strip just in front of the pad
+         (frames the bottom of the opening frame), plus the west/east edges */
+      var bands = [
+        { axis: 'z', fixed: 298, lo: 246, hi: 330 },            /* foreground strip */
+        { axis: 'x', fixed: 7, lo: w.D * 0.42, hi: w.D - 5 },   /* west edge  */
+        { axis: 'x', fixed: w.W - 7, lo: w.D * 0.42, hi: w.D - 5 } /* east edge */
+      ];
+      /* candidates are collected FIRST and planted only after every clearance
+         test has run, so a new canopy never invalidates a neighbour's checks */
+      var cands = [];
+      for (var bi = 0; bi < bands.length; bi++) {
+        var band = bands[bi];
+        for (var gI = band.lo; gI <= band.hi; gI += 5) {
+          /* jitter +-3 so we slip between the existing flora lattice */
+          var ex = band.axis === 'z' ? gI + Math.round((N.hash2(gI, bi + s) - 0.5) * 6)
+            : band.fixed + Math.round((N.hash2(bi * 31, gI + s) - 0.5) * 4);
+          var ez = band.axis === 'z' ? band.fixed + Math.round((N.hash2(bi * 17, gI + s) - 0.5) * 4)
+            : gI + Math.round((N.hash2(gI, bi + 9 + s) - 0.5) * 6);
+          var roll = N.hash2(ex * 13 + s, ez * 29 - s);
+          if (roll > 0.80) continue;                            /* leave gaps */
+          /* the foreground strip only tolerates slim trunks + low canopies so
+             it never blocks the bay view: require air for 7 voxels above */
+          var airN = bi === 0 ? 7 : 12;
+          if (!edgePlantable(ex, ez, airN)) continue;
+          cands.push([ex, ez, bi === 0]);
+        }
+      }
+      /* spacing pass: keep candidates >=4 voxels apart (trees overlap
+         canopies naturally), then plant. The trim clears the FULL column
+         above the terrain surface so the new trunk/canopy always read. */
+      var taken = [];
+      for (var ci = 0; ci < cands.length; ci++) {
+        var cx2 = cands[ci][0], cz2 = cands[ci][1], tooClose = false;
+        for (var ti = 0; ti < taken.length; ti++) {
+          var tdx = taken[ti][0] - cx2, tdz = taken[ti][1] - cz2;
+          if (tdx * tdx + tdz * tdz < 16) { tooClose = true; break; }
+        }
+        if (tooClose) continue;
+        taken.push([cx2, cz2]);
+        /* find the terrain surface (ignore any existing foliage on top) */
+        var terrain = 0;
+        for (var yy3 = w.H - 1; yy3 >= 0; yy3--) {
+          var mv = w.get(cx2, yy3, cz2);
+          if (mv === M.GRASS || mv === M.DIRT || mv === M.ROCK || mv === M.SAND ||
+            mv === M.MEADOW) { terrain = yy3; break; }
+        }
+        for (var ty2 = terrain + 1; ty2 < w.H; ty2++) put(w, cx2, ty2, cz2, 0);
+        var cbase = terrain;
+        var chh = 5 + Math.round(N.hash2(cx2, cz2 * 3) * 4);
+        /* mostly amber maples for the autumn frame, some evergreens */
+        if (N.hash2(cx2 * 7, cz2 * 5 + s) > 0.34) maple(w, cx2, cbase, cz2, chh);
+        else pine(w, cx2, cbase, cz2, chh + 3);
+        planted++;
+      }
+
+      /* --- the south overlook's own framing grove: a tight arc of amber
+         maples + pines flanking the poster view, just left and right of the
+         pad. These columns sit BESIDE the sight cone (not in it), so they
+         frame the opening frame without ever blocking the bay or castle. --- */
+      var groveR = 13, groveN = 14, ga0 = -0.5, ga1 = 0.5;      /* radians either side of -Z... use E/W flanks */
+      for (var gi = 0; gi < groveN; gi++) {
+        var side = gi % 2 === 0 ? 1 : -1;                        /* alternate E / W flank */
+        var frac = Math.floor(gi / 2) / Math.max(1, (groveN >> 1) - 1);
+        var ang = (-0.9 + frac * 1.8) * side;                    /* spread along the shore */
+        var gx2 = Math.round(padX + Math.cos(ang) * groveR * side + side * 10);
+        var gz2 = Math.round(padZ + 6 + Math.sin(ang) * 5);
+        if (!edgePlantable(gx2, gz2, 8)) continue;
+        var gbase = w.surfaceY(gx2, gz2);
+        var ghh = 6 + Math.round(N.hash2(gx2, gz2) * 4);
+        if (N.hash2(gx2 * 3, gz2 * 7) > 0.4) maple(w, gx2, gbase, gz2, ghh);
+        else pine(w, gx2, gbase, gz2, ghh + 3);
+        planted++;
+      }
+
+      w.bay = { x: bx, z: bz, rx: rx, rz: rz, bed: bedY, crossing: { x: vx, deck: deckY, z0: czA, z1: czB, arches: arches }, framed: planted };
+    }
+  };
+
   AW.citadel = citadel;
   AW.bridgeWorks = bridgeWorks;
   AW.paths = paths;
   AW.flora = flora;
+  AW.bay = bay;
 })(typeof globalThis !== 'undefined' ? globalThis : window);

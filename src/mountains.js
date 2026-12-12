@@ -17,12 +17,12 @@
     { r: 680, h: [110, 240], haze: 0.74, seg: 8, peaks: 18 }
   ];
 
-  var SNOW = [0.98, 0.96, 0.92];          /* cream snowcaps, warm not blue-white */
-  var ROCK = [0.30, 0.31, 0.42];          /* cool blue-purple ridge rock */
-  var ROCK_WARM = [0.46, 0.40, 0.46];
-  var ROCK_COOL = [0.24, 0.28, 0.42];
-  var HAZE = [0.88, 0.74, 0.74];          /* warm peach-sky tint the peaks melt into */
-  var SKIRT = [0.30, 0.30, 0.42];         /* the hidden lower mass of each ridge */
+  var SNOW = [0.97, 0.95, 0.95];          /* cool-tinted snowcaps under sunset light */
+  var ROCK = [0.24, 0.25, 0.38];          /* cool blue-violet alpine ridge rock */
+  var ROCK_WARM = [0.38, 0.33, 0.46];     /* violet-warm facet variation */
+  var ROCK_COOL = [0.19, 0.23, 0.40];     /* deep blue-violet shadow facets */
+  var HAZE = [0.91, 0.72, 0.70];          /* warm peach-sky tint the peaks melt into */
+  var SKIRT = [0.26, 0.26, 0.40];         /* the hidden lower mass of each ridge */
 
   function mix3(a, b, t) {
     return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
