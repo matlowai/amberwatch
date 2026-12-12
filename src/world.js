@@ -1,0 +1,252 @@
+/* Amberwatch - world core.
+   Seeded alpine valley voxel terrain: rolling green banks framing a wide,
+   long central lake; a dramatic raised terraced headland on the far (north)
+   shore for the castle; a south overlook with a downhill footpath to the
+   water and a safe spawn; a reserved level bridge route (two flat landing
+   platforms) to the far shore.
+   Storage: single Uint8Array column-major-ish index (y*D+z)*W+x.
+   Editing: batched sphere carving with exact undo (old voxel values stored).
+   Dirty tracking: 16x16 full-height chunks, seam + diagonal neighbor marking.
+   Attaches to global AW.world. */
+(function (g) {
+  'use strict';
+  var AW = g.AW = g.AW || {};
+  var N = AW.noise;
+
+  var W = 480, H = 64, D = 320;    // world size in voxels
+  var CS = 16;                     // chunk footprint 16x16, full column height
+  var CX = W / CS, CZ = D / CS;    // 30 x 20 chunks
+  var VOX = 0.12;                  // meters per voxel (~12 cm)
+  var SEED = 20240613;
+
+  var AIR = 0, GRASS = 1, DIRT = 2, ROCK = 3, SAND = 4;
+  var WL = 16;                     // water level (voxel units)
+
+  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+  function smoothstep(a, b, t) { t = clamp((t - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
+
+  function World(seed) {
+    this.seed = (seed === undefined) ? SEED : (seed | 0);
+    this.W = W; this.H = H; this.D = D; this.CS = CS; this.CX = CX; this.CZ = CZ;
+    this.VOX = VOX; this.WL = WL;
+    this.data = new Uint8Array(W * H * D);
+    this.dirty = new Set();          // chunk keys cz*CX+cx awaiting remesh
+    this._undoStack = [];
+    this._eIdx = null; this._eVal = null; this._eN = 0;
+    this._gen();
+  }
+
+  /* Lake cross-section at column x: centerline zc and half-width hw. */
+  World.prototype.lakeAt = function (x) {
+    var t = clamp((x - W * 0.10) / (W * 0.80), 0, 1);
+    var taper = Math.pow(Math.max(Math.sin(Math.PI * t), 0), 0.55);
+    var s = this.seed;
+    var zc = D * 0.45 + (N.fbm(x * 0.006, 3.7, s ^ 0x51A3, 3) - 0.5) * 26;
+    var hw = D * 0.135 * taper + (N.fbm(x * 0.014, 9.1, s ^ 0x9E37, 2) - 0.5) * 10 * taper;
+    return { zc: zc, hw: hw, taper: taper };
+  };
+
+  World.prototype._gen = function () {
+    var s = this.seed, data = this.data, x, y, z, i;
+
+    /* --- footpath: south overlook -> water's edge (downhill) --- */
+    var ox = Math.round(W * 0.62), oz = Math.round(D * 0.86);
+    var lkO = this.lakeAt(ox);
+    var zEdge = lkO.zc + lkO.hw * 0.55 + 3;
+    var path = [];
+    var STEPS = 48;
+    for (var k = 0; k <= STEPS; k++) {
+      var st = k / STEPS;
+      path.push({
+        x: ox + Math.sin(st * Math.PI) * 12,
+        z: oz + (zEdge - oz) * st,
+        y: (WL + 15) * (1 - smoothstep(0, 1, st)) + (WL + 1) * smoothstep(0, 1, st)
+      });
+    }
+    this.path = path;
+    this.overlook = { x: ox, z: oz };
+
+    /* --- terraced headland on far (north) shore, across the lake --- */
+    var hx = Math.round(W * 0.50);
+    var lkH = this.lakeAt(hx);
+    var hz = lkH.zc - lkH.hw * 0.25;             // juts into the lake
+    var hdRx = W * 0.085, hdRz = D * 0.17;
+    this.headland = { x: hx, z: Math.round(hz), rx: hdRx, rz: hdRz, top: WL + 30 };
+
+    /* --- reserved level bridge route: two flat landing platforms --- */
+    var bx = Math.round(W * 0.25);
+    var lkB = this.lakeAt(bx);
+    var platY = WL + 5;
+    var pNz = Math.round(lkB.zc - lkB.hw * 0.55 - 10);  // north (far shore)
+    var pSz = Math.round(lkB.zc + lkB.hw * 0.55 + 10);  // south (near shore)
+    var platR = 9;
+    this.bridge = { x: bx, y: platY, z0: pNz, z1: pSz, halfWidth: 5, radius: platR };
+
+    for (x = 0; x < W; x++) {
+      var lk = this.lakeAt(x);
+      for (z = 0; z < D; z++) {
+        var dz = Math.abs(z - lk.zc);
+        var shore = smoothstep(lk.hw * 0.55, lk.hw * 0.55 + 12, dz);
+        var bank = smoothstep(D * 0.22, D * 0.47, Math.abs(z - D * 0.42));
+        var hills = WL + 3 + 10 * N.fbm(x * 0.008, z * 0.008, s, 4)
+          + 30 * bank * bank * (0.55 + 0.45 * N.fbm(x * 0.004 + 11, z * 0.004 - 7, s ^ 0x2C9D, 2));
+        var h = (WL - 7) + (hills - (WL - 7)) * shore;   // lake basin floor
+
+        /* headland: terraced raise (5-voxel steps), steepest at the rim */
+        var hdx = (x - hx) / hdRx, hdz = (z - hz) / hdRz;
+        var hm = 1 - Math.sqrt(hdx * hdx + hdz * hdz);
+        if (hm > 0) {
+          var terr = Math.round(30 * Math.pow(hm, 1.1) / 5) * 5;
+          var hh = WL + terr * smoothstep(0, 0.15, hm);
+          if (hh > h) h = hh;
+        }
+
+        /* south overlook bump with a flat summit */
+        var odx = x - ox, odz = z - oz;
+        var od = Math.sqrt(odx * odx + odz * odz);
+        if (od < 16) {
+          var ov = 16 * Math.pow(clamp(1 - od / 16, 0, 1), 1.3);
+          if (WL + ov > h) h = WL + ov;
+          if (od < 5 && WL + 14 > h) h = WL + 14;
+        }
+
+        /* footpath: blend terrain toward the descending path grade */
+        var bd = 1e9, bI = 0;
+        for (k = 0; k < path.length; k++) {
+          var px = path[k].x - x, pz = path[k].z - z;
+          var d2 = px * px + pz * pz;
+          if (d2 < bd) { bd = d2; bI = k; }
+        }
+        bd = Math.sqrt(bd);
+        if (bd < 5) {
+          var pw = smoothstep(5, 1.5, bd);
+          h += (path[bI].y - h) * pw;
+        }
+
+        /* bridge landing platforms: flat discs at platY */
+        var b1x = x - bx, b1z = z - pNz, d1 = Math.sqrt(b1x * b1x + b1z * b1z);
+        if (d1 < platR) { var w1 = smoothstep(platR, platR - 4, d1); h += (platY - h) * w1; }
+        var b2x = x - bx, b2z = z - pSz, d2b = Math.sqrt(b2x * b2x + b2z * b2z);
+        if (d2b < platR) { var w2 = smoothstep(platR, platR - 4, d2b); h += (platY - h) * w2; }
+
+        h = clamp(Math.round(h), 1, H - 8);
+
+        for (y = 0; y <= h; y++) {
+          var m;
+          if (y === h) m = (h <= WL + 1) ? SAND : GRASS;
+          else if (y >= h - 2) m = DIRT;
+          else m = ROCK;
+          data[(y * D + z) * W + x] = m;
+        }
+      }
+    }
+
+    /* safe spawn: flat overlook summit, air above, solid below */
+    var top = 0;
+    for (y = H - 1; y >= 0; y--) {
+      if (data[(y * D + oz) * W + ox]) { top = y; break; }
+    }
+    this.spawn = { x: ox + 0.5, y: top + 1, z: oz + 0.5 };
+    for (var dy = 1; dy <= 3; dy++) {
+      data[((top + dy) * D + oz) * W + ox] = AIR;   // guarantee head clearance
+    }
+  };
+
+  /* --- accessors --- */
+  World.prototype.get = function (x, y, z) {
+    if (y < 0) return ROCK;              // bedrock below world
+    if (y >= H) return AIR;
+    if (x < 0 || x >= W || z < 0 || z >= D) return AIR;
+    return this.data[(y * D + z) * W + x];
+  };
+
+  World.prototype.idx = function (x, y, z) { return (y * D + z) * W + x; };
+
+  /* --- dirty tracking: chunk + seam neighbors + diagonal insurance --- */
+  World.prototype.markDirty = function (x, z) {
+    var cx = x >> 4, cz = z >> 4, d = this.dirty;
+    d.add(cz * CX + cx);
+    var lx = x & 15, lz = z & 15;
+    var exL = lx === 0, exR = lx === 15, ezL = lz === 0, ezR = lz === 15;
+    if (exL && cx > 0) d.add(cz * CX + cx - 1);
+    if (exR && cx < CX - 1) d.add(cz * CX + cx + 1);
+    if (ezL && cz > 0) d.add((cz - 1) * CX + cx);
+    if (ezR && cz < CZ - 1) d.add((cz + 1) * CX + cx);
+    if ((exL || exR) && (ezL || ezR)) {   // corner touch: diagonal chunk too
+      if (exL && cx > 0 && ezL && cz > 0) d.add((cz - 1) * CX + cx - 1);
+      if (exL && cx > 0 && ezR && cz < CZ - 1) d.add((cz + 1) * CX + cx - 1);
+      if (exR && cx < CX - 1 && ezL && cz > 0) d.add((cz - 1) * CX + cx + 1);
+      if (exR && cx < CX - 1 && ezR && cz < CZ - 1) d.add((cz + 1) * CX + cx + 1);
+    }
+  };
+
+  /* --- batched editing with exact undo --- */
+  World.prototype.beginEdit = function () {
+    if (!this._eIdx) { this._eIdx = new Int32Array(4096); this._eVal = new Uint8Array(4096); }
+    this._eN = 0;
+  };
+
+  World.prototype.carveSphere = function (cx, cy, cz, r) {
+    if (!this._eIdx) this.beginEdit();
+    var before = this._eN;
+    var data = this.data;
+    var r2 = r * r;
+    var x0 = Math.max(0, Math.floor(cx - r)), x1 = Math.min(W - 1, Math.ceil(cx + r));
+    var y0 = Math.max(0, Math.floor(cy - r)), y1 = Math.min(H - 1, Math.ceil(cy + r));
+    var z0 = Math.max(0, Math.floor(cz - r)), z1 = Math.min(D - 1, Math.ceil(cz + r));
+    for (var y = y0; y <= y1; y++) {
+      for (var z = z0; z <= z1; z++) {
+        var dz = z + 0.5 - cz;
+        for (var x = x0; x <= x1; x++) {
+          var dx = x + 0.5 - cx, dy = y + 0.5 - cy;
+          if (dx * dx + dy * dy + dz * dz > r2) continue;
+          var i = (y * D + z) * W + x;
+          var v = data[i];
+          if (v === 0) continue;
+          if (this._eN === this._eIdx.length) {          // grow, never over-shrink later
+            var ni = new Int32Array(this._eIdx.length * 2);
+            ni.set(this._eIdx); this._eIdx = ni;
+            var nv = new Uint8Array(this._eVal.length * 2);
+            nv.set(this._eVal); this._eVal = nv;
+          }
+          this._eIdx[this._eN] = i;
+          this._eVal[this._eN] = v;
+          this._eN++;
+          data[i] = 0;
+          this.markDirty(x, z);
+        }
+      }
+    }
+    return this._eN - before;
+  };
+
+  /* Commit the open batch; returns number of voxels changed. */
+  World.prototype.endEdit = function () {
+    if (!this._eIdx || this._eN === 0) { this._eIdx = null; this._eVal = null; this._eN = 0; return 0; }
+    this._undoStack.push({ idx: this._eIdx.slice(0, this._eN), val: this._eVal.slice(0, this._eN) });
+    var n = this._eN;
+    this._eIdx = null; this._eVal = null; this._eN = 0;   // drop scratch capacity
+    return n;
+  };
+
+  /* Undo the most recent batch exactly; returns voxels restored (0 if empty). */
+  World.prototype.undo = function () {
+    var b = this._undoStack.pop();
+    if (!b) return 0;
+    var data = this.data;
+    for (var k = 0; k < b.idx.length; k++) {
+      var i = b.idx[k];
+      data[i] = b.val[k];
+      this.markDirty(i % W, ((i / W) | 0) % D);
+    }
+    return b.idx.length;
+  };
+
+  World.prototype.undoDepth = function () { return this._undoStack.length; };
+
+  AW.world = {
+    World: World,
+    W: W, H: H, D: D, CS: CS, CX: CX, CZ: CZ, VOX: VOX, SEED: SEED, WL: WL,
+    AIR: AIR, GRASS: GRASS, DIRT: DIRT, ROCK: ROCK, SAND: SAND
+  };
+})(typeof globalThis !== 'undefined' ? globalThis : window);
