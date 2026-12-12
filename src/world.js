@@ -33,6 +33,17 @@
   function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
   function smoothstep(a, b, t) { t = clamp((t - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
 
+  /* Seeded integer hash of signed global coords + a per-use salt. Unlike
+     AW.noise.hash2 (position only), this folds in the world seed so decoration
+     and structure decisions are pure f(seed, x, z). `salt` decorrelates
+     independent draws (settlement vs. tree vs. trunk height) at one anchor. */
+  function shash(seed, x, y, salt) {
+    var s = (seed | 0) ^ (salt | 0);
+    var hx = Math.imul(x | 0, 374761393) ^ Math.imul(s, 668265263);
+    var hy = Math.imul(y | 0, 2246822519) ^ Math.imul(s >>> 3, 3266489917);
+    return N.hash2(hx, hy);
+  }
+
   /* ---- chunk + edit key helpers (cx,cz any integers incl. negative) ---- */
   function ck(cx, cz) { return cx + ',' + cz; }
   function uk(x, y, z) { return x + ',' + y + ',' + z; }
@@ -77,52 +88,142 @@
     }
   }
 
-  /* Surface decoration for one generated column: trees by biome + rare
-     timber settlements. Pure function of seed + world coords. */
-  function decorateColumn(set, get, lx, lz, h, biome, wx, wz) {
-    if (biome < 0 || h <= WL + 1 || h >= H - 12) return;
-    var r = N.hash2(wx * 3 + 101, wz * 5 + biome * 7919);
-    if (biome === 1 && r < 0.16) {             /* forest: pine/maple tree */
-      var th = 5 + Math.floor(N.hash2(wx, wz) * 4);
-      for (var y = 1; y <= th; y++) set(lx, h + y, lz, TRUNK);
-      var cr = 2 + ((r * 1e3) | 0) % 2;        /* canopy radius 2..3 */
-      for (var cy = -1; cy <= 1; cy++) {
-        for (var ax = -cr; ax <= cr; ax++) {
-          for (var az = -cr; az <= cr; az++) {
-            if (Math.abs(ax) + Math.abs(az) + Math.abs(cy) * 2 > cr + 1) continue;
-            if (get(lx + ax, h + th + cy, lz + az) !== 0) continue;
-            set(lx + ax, h + th + cy, lz + az,
-              N.hash2(wx + cy, wz - ax) < 0.35 ? MAPLE : PINE);
+  /* ---- decoration: trees + settlements as pure functions of (seed, signed
+     global coords). Player body is ~14 cells (voxels) tall (1.62m / 0.12m),
+     so trunks/canopies are human-scale and never dwarf the eye. A feature is
+     decided once at its anchor and WRITTEN THROUGH GLOBAL world.get/set, so a
+     tree or house crossing a chunk border is generated identically no matter
+     which chunk is built first, or from either side. ---- */
+
+  /* anchor a feature to a lattice cell (fx,fz) and derive every parameter
+     from (seed, anchor, lattice). Returns null when the anchor has no
+     eligible column (e.g. submerged / highland rock / too steep a rise). */
+  function featureAt(self, seed, fx, fz) {
+    var ax = fx * 8, az = fz * 8;
+    var h = self.heightAt(ax, az);
+    if (h <= WL + 1 || h >= H - 12) return null;
+    var biome = self.biomeAt(ax, az);
+    if (biome < 0) return null;
+
+    /* settlement candidate: rare (5%), on gently-rising ground with the
+       whole 5x5 footprint walkable (max step <= 2 cells). */
+    var sr = shash(seed, fx, fz, 0x5E77);
+    if (sr < 0.05 && h > WL + 3 && h < H - 24) {
+      var flat = true;
+      for (var dx = -2; dx <= 2 && flat; dx++) {
+        for (var dz = -2; dz <= 2; dz++) {
+          if (Math.abs(self.heightAt(ax + dx, az + dz) - h) > 2) { flat = false; break; }
+        }
+      }
+      if (flat) {
+        var wh = 4 + Math.floor(shash(seed, fx * 7 + 1, fz * 11 - 3, 0x2A9F) * 3);
+        return { kind: 'house', x: ax, z: az, y: h, wh: wh };
+      }
+    }
+
+    /* trees: sparse clustered forest in forest biome (clump density mask),
+       occasional lone maple in plains. */
+    var cr = shash(seed, fx, fz, 0xC10D);
+    if (biome === 1) {
+      var clump = shash(seed, fx >> 2, fz >> 2, 0x7A55);
+      if (clump > 0.5 && cr < 0.85) {                 /* clustered trunks */
+        var th = 4 + Math.floor(shash(seed, ax, az, 0x1F3B) * 4);   /* 4..7 < 14 */
+        var maple = shash(seed, ax + 3, az - 5, 0x0D2E) < 0.35;
+        var rad = 2 + ((cr * 1e4) | 0) % 2;           /* varied canopy 2..3 */
+        return { kind: 'tree', x: ax, z: az, y: h, trunk: th, maple: maple, rad: rad };
+      }
+    } else if (biome === 0 && cr < 0.06) {           /* plains lone maple */
+      return { kind: 'tree', x: ax, z: az, y: h, trunk: 5, maple: true, rad: 2 };
+    }
+    return null;
+  }
+
+  /* Draw one feature (or nothing). `w(gx,gy,gz,m)` writes only cells that land
+     inside the currently-built chunk (bounded); cells belonging to a neighbor
+     chunk are its own to draw. Because every chunk enumerates a lattice padded
+     beyond its footprint, each feature cell is written by exactly the chunk
+     that contains it - so features crossing a border are identical no matter
+     the build order, and generation never re-enters a half-built chunk. */
+  function drawFeature(w, f) {
+    if (!f) return;
+    if (f.kind === 'house') {
+      var ax = f.x, az = f.z, h = f.y, wh = f.wh;
+      for (var dx = -2; dx <= 2; dx++) {
+        for (var dz = -2; dz <= 2; dz++) {
+          var wx = ax + dx, wz = az + dz;
+          var edge = (dx === -2 || dx === 2 || dz === -2 || dz === 2);
+          if (edge) {
+            for (var wy = 1; wy <= wh; wy++) w(wx, h + wy, wz, TIMBER);
+            w(wx, h + wh + 1, wz, THATCH);
+          } else {
+            w(wx, h, wz, TIMBER);                     /* timber floor */
           }
         }
       }
-    } else if (biome === 0 && r < 0.05) {      /* plains: lone maple */
-      for (var ty = 1; ty <= 5; ty++) set(lx, h + ty, lz, TRUNK);
-      for (var my = -1; my <= 1; my++) {
-        for (var mx = -1; mx <= 1; mx++) {
-          if (get(lx + mx, h + 6 + my, lz + my) === 0) set(lx + mx, h + 6 + my, lz + my, MAPLE);
+      /* traversable doorway: two air cells in the west wall (fits the player) */
+      for (var dy = 1; dy <= 2; dy++) w(ax - 2, h + dy, az, AIR);
+      return;
+    }
+    /* tree: human-scale trunk + varied canopy */
+    var th = f.trunk, rad = f.rad;
+    var leaf = f.maple ? MAPLE : PINE;
+    for (var ty = 1; ty <= th; ty++) w(f.x, f.y + ty, f.z, TRUNK);
+    var cy, ax2, az2;
+    if (f.maple) {
+      for (cy = -1; cy <= 1; cy++) {
+        for (ax2 = -rad; ax2 <= rad; ax2++) {
+          for (az2 = -rad; az2 <= rad; az2++) {
+            if (Math.abs(ax2) + Math.abs(az2) + Math.abs(cy) > rad) continue;
+            w(f.x + ax2, f.y + th + cy, f.z + az2, leaf);
+          }
+        }
+      }
+    } else {
+      /* conical pine: broad lower tiers tapering to a tip */
+      for (cy = 0; cy <= rad + 1; cy++) {
+        var rr = Math.max(0, rad - cy);
+        for (ax2 = -rr; ax2 <= rr; ax2++) {
+          for (az2 = -rr; az2 <= rr; az2++) {
+            if (Math.abs(ax2) + Math.abs(az2) > rr) continue;
+            w(f.x + ax2, f.y + th + cy, f.z + az2, leaf);
+          }
         }
       }
     }
-    /* occasional settlement: rare deterministic 5x5 timber hut, doorway cut */
-    var sr = N.hash2(wx >> 2, wz >> 2);
-    if (sr < 0.05 && (wx & 3) === 1 && (wz & 3) === 1 &&
-      h > WL + 2 && h < H - 20) {
-      var wh = 4 + Math.floor(N.hash2((wx >> 2) * 7, (wz >> 2) * 11) * 3);
-      for (var hx2 = -2; hx2 <= 2; hx2++) {
-        for (var hz2 = -2; hz2 <= 2; hz2++) {
-          var edge = (hx2 === -2 || hx2 === 2 || hz2 === -2 || hz2 === 2);
-          if (edge) {
-            for (var wy = 1; wy <= wh; wy++) set(lx + hx2, h + wy, lz + hz2, TIMBER);
-            set(lx + hx2, h + wh + 1, lz + hz2, THATCH);
-          } else {
-            set(lx + hx2, h, lz + hz2, TIMBER);   /* floor */
-          }
-        }
+  }
+
+  /* Chunk-level decoration pass: anchor every feature in/around this chunk on
+     the 8-cell lattice, draw each once through a chunk-bounded writer (order-
+     safe, boundary-consistent), then replay the persistent edit log on top. */
+  function decorateChunk(self, c, cx, cz) {
+    var x0 = cx * 16, z0 = cz * 16;
+    /* writer: only cells inside THIS chunk land, so a feature spanning a border
+       is completed by whichever neighbor owns the far cells (same seed -> same
+       result), and building a chunk never re-enters itself. */
+    function w(gx, gy, gz, m) {
+      var lx = gx - x0, lz = gz - z0;
+      if (lx < 0 || lx > 15 || lz < 0 || lz > 15 || gy < 0 || gy >= H) return;
+      c[(gy * 16 + lz) * 16 + lx] = m;
+    }
+    /* lattice anchors whose footprint could touch this 16-wide chunk (canopy
+       radius <=3, house radius 2 -> pad the lattice search well past the edge) */
+    var fa = Math.floor((x0 - 6) / 8), fb = Math.floor((x0 + 21) / 8);
+    var ga = Math.floor((z0 - 6) / 8), gb = Math.floor((z0 + 21) / 8);
+    for (var fz = ga; fz <= gb; fz++) {
+      for (var fx = fa; fx <= fb; fx++) {
+        drawFeature(w, featureAt(self, self.seed, fx, fz));
       }
-      /* doorway: two air voxels on the west wall */
-      if (get(lx - 2, h + 1, lz) !== 0) set(lx - 2, h + 1, lz, AIR);
-      if (get(lx - 2, h + 2, lz) !== 0) set(lx - 2, h + 2, lz, AIR);
+    }
+    /* edits replay last so carves survive decoration + regeneration */
+    if (self._edits.size) {
+      self._edits.forEach(function (v, k) {
+        var p = k.split(',');
+        var ex = +p[0], ey = +p[1], ez = +p[2];
+        var lx2 = ex - x0, lz2 = ez - z0;
+        if (lx2 >= 0 && lx2 < 16 && lz2 >= 0 && lz2 < 16 && ey >= 0 && ey < H) {
+          c[(ey * 16 + lz2) * 16 + lx2] = v;
+        }
+      });
     }
   }
 
@@ -288,20 +389,10 @@
         var h = this.heightAt(wx, wz);
         var biome = this.isFar(wx, wz) ? this.biomeAt(wx, wz) : -1;
         fillColumn(set, lx, lz, h, biome);
-        if (biome >= 0) decorateColumn(set, get, lx, lz, h, biome, wx, wz);
       }
     }
-    /* replay persisted player edits that fall inside this chunk */
-    if (this._edits.size) {
-      this._edits.forEach(function (v, k) {
-        var p = k.split(',');
-        var ex = +p[0], ey = +p[1], ez = +p[2];
-        var lx2 = ex - x0, lz2 = ez - z0;
-        if (lx2 >= 0 && lx2 < 16 && lz2 >= 0 && lz2 < 16 && ey >= 0 && ey < H) {
-          c[(ey * 16 + lz2) * 16 + lx2] = v;
-        }
-      });
-    }
+    /* boundary-consistent, seed-driven trees + settlements (+ edit replay) */
+    decorateChunk(this, c, cx, cz);
     this._chunks.set(key, c);
     this._touch(key);
     /* bounded residency: evict least-recently-used beyond the budget */
