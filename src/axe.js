@@ -52,6 +52,8 @@
 
     var axe = new T.Group();
     pivot.add(axe);
+    /* half-size tool so it stays a modest corner accent, lower-RIGHT */
+    if (axe.scale && axe.scale.set) axe.scale.set(0.5, 0.5, 0.5);
     /* orient the axe diagonally across the view, head up-left */
     axe.rotation.set(0.15, 0.25, 0.5);
     var G = geos(T);

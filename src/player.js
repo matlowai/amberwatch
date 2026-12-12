@@ -213,7 +213,16 @@
        yaw 0 looks toward -Z, so yaw = atan2(-(dx), -(dz)) points at (dx,dz) */
     var hl = world.headland;
     var initYaw = Math.atan2(-(hl.x - sp.x), -(hl.z - sp.z));
-    ctrl.place(sp.x * world.VOX, sp.y * world.VOX, sp.z * world.VOX, initYaw);
+    /* Open standing on the sculpted poster overlook (clear, high vantage with
+       a real ramp down). Fall back to the spawn voxel if no overlook exists. */
+    var ov = world.overlookView;
+    if (ov && ov.eye) {
+      ctrl.place(ov.eye.x, ov.eye.y - world.eyeHeight, ov.eye.z, ov.yaw);
+      ctrl.pitch = Math.atan2(ov.aim.y - ov.eye.y,
+        Math.hypot(ov.aim.x - ov.eye.x, ov.aim.z - ov.eye.z));
+    } else {
+      ctrl.place(sp.x * world.VOX, sp.y * world.VOX, sp.z * world.VOX, initYaw);
+    }
 
     var REACH = opts.reach || 5.0;          /* meters */
     var CARVE_R = opts.carveR === undefined ? 2.1 : opts.carveR;  /* voxels */

@@ -64,8 +64,8 @@
     '    float thin = smoothstep(0.30, 0.62, c2) * 0.28;',
     '    float amt = clamp(cov + thin, 0.0, 1.0) * smoothstep(-0.02, 0.10, up);',
     '    float lit = pow(sd, 3.0);',
-    '    vec3 shade = mix(vec3(0.86, 0.74, 0.80), vec3(1.0, 0.80, 0.62), lit);',
-    '    shade = mix(shade, vec3(1.0, 0.93, 0.84), 0.35 + 0.45 * lit);',
+    '    vec3 shade = mix(vec3(0.90, 0.72, 0.74), vec3(1.0, 0.76, 0.56), lit);',
+    '    shade = mix(shade, vec3(1.0, 0.90, 0.80), 0.35 + 0.45 * lit);',
     '    col = mix(col, shade, amt * 0.92);',
     '  }',
     /* sun disc with a soft rim */
@@ -90,10 +90,10 @@
       fog: false,
       uniforms: {
         uSun: { value: sunDir },
-        uZenith: { value: new T.Color(0x1f9fc4) },
-        uHigh: { value: new T.Color(0x63c8d8) },
-        uHorizon: { value: new T.Color(0xffc9a1) },
-        uGlow: { value: new T.Color(0xffb166) },
+        uZenith: { value: new T.Color(0x2aa6c8) },
+        uHigh: { value: new T.Color(0x74d2da) },
+        uHorizon: { value: new T.Color(0xffb27a) },
+        uGlow: { value: new T.Color(0xff9a52) },
         uTime: { value: 0 }
       }
     });

@@ -32,6 +32,7 @@
     this.seed = (seed === undefined) ? SEED : (seed | 0);
     this.W = W; this.H = H; this.D = D; this.CS = CS; this.CX = CX; this.CZ = CZ;
     this.VOX = VOX; this.WL = WL;
+    this.eyeHeight = 1.5;            /* meters: normal human eye above the feet */
     this.data = new Uint8Array(W * H * D);
     this.dirty = new Set();          // chunk keys cz*CX+cx awaiting remesh
     this._undoStack = [];
@@ -179,6 +180,97 @@
     if (AW.citadel && AW.citadel.build) AW.citadel.build(this);
     if (AW.bridgeWorks && AW.bridgeWorks.build) AW.bridgeWorks.build(this);
     if (AW.flora && AW.flora.build) AW.flora.build(this);
+
+    /* ---- the poster overlook: a dedicated scenic vantage ----
+       The old spawn stood in a dip flanked by 46-51 voxel ridges that filled
+       the whole view cone. This carves a clean high pad on the south-east
+       bank with a real graded ramp down to the shore, then records the exact
+       eye position + gaze the host uses for the opening frame: the full
+       castle sits just left of centre, its lake and bridge spread below,
+       roofs unclipped and plenty of sky above. The existing `spawn` field is
+       left untouched so the reset/walk tests keep their footing. */
+    this.sculptOverlook();
+  };
+
+  /* Raise a flat scenic pad on the south-east bank with a sloped descent, and
+     record the poster camera framing (eye meters + lookAt meters). Deterministic. */
+  World.prototype.sculptOverlook = function () {
+    var M = this, H = M.H, data = M.data;
+    var ox = 280, oz = 292;                 /* pad centre (voxels), SE bank */
+    var top = M.surfaceY(ox, oz);
+    var padY = Math.max(top, M.WL + 30);    /* raised so the eye clears every ridge */
+    var PADR = 6;
+    function put(x, y, z, m) {
+      x = x | 0; y = y | 0; z = z | 0;
+      if (x < 0 || z < 0 || x >= M.W || z >= M.D || y < 0 || y >= H) return;
+      data[(y * M.D + z) * M.W + x] = m;
+    }
+    /* flat pad: column graded to padY with a grass cap over rock fill */
+    function grade(x, z, y) {
+      var t = M.surfaceY(x, z), yy;
+      if (t > y) { for (yy = t; yy > y; yy--) put(x, yy, z, 0); }
+      else {
+        for (yy = t + 1; yy < y - 1; yy++) put(x, yy, z, M.ROCK);
+        for (yy = Math.max(t + 1, y - 1); yy <= y; yy++) put(x, yy, z, M.GRASS);
+      }
+      put(x, y, z, M.GRASS);
+    }
+    var x0, z0, x1, z1, r2 = PADR * PADR;
+    x0 = ox - PADR; x1 = ox + PADR; z0 = oz - PADR; z1 = oz + PADR;
+    for (var z = z0; z <= z1; z++) {
+      for (var x = x0; x <= x1; x++) {
+        var dx = x - ox, dz = z - oz;
+        if (dx * dx + dz * dz > r2) continue;
+        grade(x, z, padY);
+      }
+    }
+    /* real sloped ramp: a graded ribbon descending south from the pad edge */
+    var rampEndY = M.surfaceY(ox, oz + 26);
+    if (rampEndY > padY) rampEndY = padY;    /* never climb; only descend */
+    var RSTEPS = 26;
+    for (var s = 0; s <= RSTEPS; s++) {
+      var t = s / RSTEPS;
+      var ry = Math.round(padY + (rampEndY - padY) * smoothstep(0, 1, t));
+      var rz = oz + PADR - 2 + Math.round(t * 26);
+      for (var wv = -2; wv <= 2; wv++) grade(ox + wv, rz + wv, ry);
+    }
+    /* head clearance above the pad so the eye is never inside a voxel */
+    for (var dy = 1; dy <= 4; dy++) {
+      for (var zz = oz - PADR; zz <= oz + PADR; zz++) {
+        for (var xx = ox - PADR; xx <= ox + PADR; xx++) {
+          var ddx = xx - ox, ddz = zz - oz;
+          if (ddx * ddx + ddz * ddz > r2) continue;
+          put(xx, padY + dy, zz, 0);
+        }
+      }
+    }
+    /* ---- record the poster framing (meters, for the host camera) ---- */
+    var eyeY = (padY + 1) * M.VOX + M.eyeHeight;   /* normal human eye above the pad */
+    /* gaze at the citadel's lower-midsection, biased so the castle sits just
+       left of centre: aim a little right + lower of the keep, slightly down.
+       world.test.js loads world.js WITHOUT the sculptors, so fall back to the
+       headland centre when the citadel is not yet built. */
+    var cd = M.citadel || null;
+    var aim = cd ? {
+      x: (cd.keep.x + 9) * M.VOX,
+      y: (cd.base + 16) * M.VOX,
+      z: (cd.gate.z + 4) * M.VOX
+    } : {
+      x: M.headland.x * M.VOX,
+      y: (M.WL + 34) * M.VOX,
+      z: M.headland.z * M.VOX
+    };
+    var fovRad = 74 * Math.PI / 180;             /* widened: full roofs + sky */
+    var yaw = Math.atan2(-(aim.x - ox * M.VOX), -(aim.z - oz * M.VOX));
+    M.overlookView = {
+      x: ox, z: oz, padY: padY,
+      eye: { x: (ox + 0.5) * M.VOX, y: eyeY, z: (oz + 0.5) * M.VOX },
+      aim: aim, yaw: yaw, fov: fovRad
+    };
+    /* mark the edited columns for remesh */
+    for (var mzz = z0 - 2; mzz <= z1 + 28; mzz += 1) {
+      for (var mxx = x0 - 2; mxx <= x1 + 2; mxx += 1) M.markDirty(mxx, mzz);
+    }
   };
 
   /* topmost solid voxel y in a column (0 if none) - used by the sculptors */

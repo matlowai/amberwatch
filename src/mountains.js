@@ -8,18 +8,21 @@
   'use strict';
   var AW = g.AW = g.AW || {};
 
-  /* layer bands: distance from world center, peak height range, haze amount */
+  /* layer bands: distance from world center, peak height range, haze amount.
+     Colours read as distant blue-purple alpine ridges dissolving into a warm
+     peach sunset haze (atmospheric perspective). */
   var LAYERS = [
-    { r: 300, h: [46, 96], haze: 0.30, seg: 10, peaks: 26 },
-    { r: 470, h: [70, 150], haze: 0.52, seg: 9, peaks: 22 },
-    { r: 680, h: [110, 240], haze: 0.72, seg: 8, peaks: 18 }
+    { r: 300, h: [46, 96], haze: 0.34, seg: 10, peaks: 26 },
+    { r: 470, h: [70, 150], haze: 0.54, seg: 9, peaks: 22 },
+    { r: 680, h: [110, 240], haze: 0.74, seg: 8, peaks: 18 }
   ];
 
-  var SNOW = [0.99, 0.99, 1.0];
-  var ROCK = [0.34, 0.33, 0.40];
-  var ROCK_WARM = [0.52, 0.42, 0.44];
-  var ROCK_COOL = [0.26, 0.30, 0.42];
-  var HAZE = [0.86, 0.74, 0.76];   /* peach-sky tint the peaks dissolve into */
+  var SNOW = [0.98, 0.96, 0.92];          /* cream snowcaps, warm not blue-white */
+  var ROCK = [0.30, 0.31, 0.42];          /* cool blue-purple ridge rock */
+  var ROCK_WARM = [0.46, 0.40, 0.46];
+  var ROCK_COOL = [0.24, 0.28, 0.42];
+  var HAZE = [0.88, 0.74, 0.74];          /* warm peach-sky tint the peaks melt into */
+  var SKIRT = [0.30, 0.30, 0.42];         /* the hidden lower mass of each ridge */
 
   function mix3(a, b, t) {
     return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
@@ -34,6 +37,16 @@
     var lean = [(rnd() - 0.5) * 0.5, (rnd() - 0.5) * 0.5];
     var snowOff = (rnd() - 0.35) * 0.16;
     var verts = [];   /* ring-major positions */
+    /* hidden skirt ring far below the base so the ridge mass reaches well past
+       the world edge and no orange horizon gap shows under the peaks */
+    var skirtY = -h * 1.4;
+    for (i = 0; i < seg; i++) {
+      var ang0 = (i / seg) * Math.PI * 2 + 0.2;
+      var rr0 = r * (1.25 + rnd() * 0.35) * jag[i];
+      verts.push([
+        Math.cos(ang0) * rr0, skirtY, Math.sin(ang0) * rr0, 0, ang0
+      ]);
+    }
     for (k = 0; k <= rings; k++) {
       var t = k / rings;
       /* non-linear profile: steep near the base, ragged near the summit */
@@ -71,17 +84,28 @@
       }
       for (var v = 0; v < 3; v++) out.col.push(base[0], base[1], base[2]);
     }
-    for (k = 0; k < rings; k++) {
+    /* ring 0 is the hidden skirt; the real silhouette rings are 1..rings+1 */
+    for (k = 0; k <= rings; k++) {
       for (i = 0; i < seg; i++) {
         var i2 = (i + 1) % seg;
-        var a0 = verts[k * seg + i], b0 = verts[k * seg + i2];
-        var a1 = verts[(k + 1) * seg + i], b1 = verts[(k + 1) * seg + i2];
+        var a0 = verts[(k + 1) * seg + i], b0 = verts[(k + 1) * seg + i2];
+        var a1 = verts[k * seg + i], b1 = verts[k * seg + i2];
+        /* the lowest band (skirt -> base) is hidden mass: keep it dark blue */
+        if (k === 0) {
+          out.pos.push(a0[0], a0[1], a0[2], b0[0], b0[1], b0[2], a1[0], a1[1], a1[2]);
+          out.col.push(SKIRT[0], SKIRT[1], SKIRT[2], SKIRT[0], SKIRT[1], SKIRT[2],
+            SKIRT[0], SKIRT[1], SKIRT[2]);
+          out.pos.push(a0[0], a0[1], a0[2], a1[0], a1[1], a1[2], b1[0], b1[1], b1[2]);
+          out.col.push(SKIRT[0], SKIRT[1], SKIRT[2], SKIRT[0], SKIRT[1], SKIRT[2],
+            SKIRT[0], SKIRT[1], SKIRT[2]);
+          continue;
+        }
         tri(a0, b0, b1);
         tri(a0, b1, a1);
       }
     }
     /* cap the summit with a small fan so nothing shows through gaps */
-    var topRing = rings * seg;
+    var topRing = (rings + 1) * seg;
     for (i = 0; i < seg; i++) {
       var c = verts[topRing + i], n2 = verts[topRing + ((i + 1) % seg)];
       var apex = [lean[0] * h, h * 1.02, lean[1] * h, 1, 0];

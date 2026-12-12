@@ -23,9 +23,9 @@
   var VOX = world.VOX;
 
   /* ---- golden-hour palette ---- */
-  var SKY_HAZE = 0xe9c39a;      /* peach horizon: the atmospheric-perspective tint */
-  var SUN_COLOR = 0xffd9a4;
-  var sunDir = new THREE.Vector3(-0.62, 0.34, 0.52).normalize();
+  var SKY_HAZE = 0xf0b888;      /* warm peach horizon: the atmospheric-perspective tint */
+  var SUN_COLOR = 0xffcf94;
+  var sunDir = new THREE.Vector3(-0.64, 0.26, 0.50).normalize();
 
   var scene = new THREE.Scene();
   scene.background = new THREE.Color(SKY_HAZE);
@@ -42,21 +42,31 @@
   document.body.appendChild(renderer.domElement);
 
   var camera = new THREE.PerspectiveCamera(
-    62, window.innerWidth / Math.max(1, window.innerHeight), 0.05, 900);
+    74, window.innerWidth / Math.max(1, window.innerHeight), 0.05, 900);
   scene.add(camera);   /* so the hand-held axe (a camera child) renders */
 
-  /* Opening framing - stand ON the spawn voxel and look straight at the
-     citadel. This is set directly here (not only via the player loop) so the
-     very first frame - and any headless framing check - already sees the
-     lake, the bridge and the castle together instead of inside a hillside. */
+  /* Opening framing - stand on the sculpted poster overlook and look at the
+     citadel's lower midsection, slightly down: the full castle sits just left
+     of centre, its lake and bridge spread below, roofs unclipped and plenty of
+     sky above. Set directly here (not only via the player loop) so the very
+     first frame - and any headless framing check - already sees the whole
+     vista instead of inside a hillside. */
+  var OV = world.overlookView;
   (function openingFrame() {
-    var sp0 = world.spawn, hl0 = world.headland;
-    camera.position.set(sp0.x * VOX, sp0.y * VOX + 1.5, sp0.z * VOX);
-    camera.lookAt(new THREE.Vector3(hl0.x * VOX, (world.WL + 34) * VOX, hl0.z * VOX));
+    if (OV) {
+      camera.fov = OV.fov * 180 / Math.PI;
+      camera.position.set(OV.eye.x, OV.eye.y, OV.eye.z);
+      camera.lookAt(new THREE.Vector3(OV.aim.x, OV.aim.y, OV.aim.z));
+    } else {
+      var sp0 = world.spawn, hl0 = world.headland;
+      camera.position.set(sp0.x * VOX, sp0.y * VOX + 1.5, sp0.z * VOX);
+      camera.lookAt(new THREE.Vector3(hl0.x * VOX, (world.WL + 34) * VOX, hl0.z * VOX));
+    }
+    if (camera.updateProjectionMatrix) camera.updateProjectionMatrix();
   })();
 
   /* ---- lights: warm low sun + cool sky fill + amber bounce ---- */
-  var sun = new THREE.DirectionalLight(SUN_COLOR, 2.5);
+  var sun = new THREE.DirectionalLight(SUN_COLOR, 2.7);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   sun.shadow.camera.near = 1;
@@ -162,12 +172,30 @@
     overlay.style.display = overlayOn ? 'block' : 'none';
   }
   window.addEventListener('keydown', function (e) {
-    if (e.key && e.key.toLowerCase() === 'p') toggleOverlay();
+    if (!e.key) return;
+    var k = e.key.toLowerCase();
+    if (k === 'p') toggleOverlay();
+    if (k === 'h') toggleCleanView();
   });
 
-  /* dim the controls strip once the player has had a moment to read it.
-     (Was an inline <script> in index.html; CSP blocks inline timers, so it
-     lives here in the module script instead.) */
+  /* ---- clean view: H hides the title + controls chrome for a pure vista ---- */
+  var chrome = ['aw-title', 'aw-controls'];
+  var cleanOn = false;
+  function toggleCleanView() {
+    cleanOn = !cleanOn;
+    for (var i = 0; i < chrome.length; i++) {
+      var el = document.getElementById(chrome[i]);
+      if (el) el.style.display = cleanOn ? 'none' : '';
+    }
+  }
+
+  /* hide the big title once the opening view has had a moment to register,
+     and dim the controls strip after a while. (CSP blocks inline timers in
+     index.html, so both live here in the module script.) */
+  setTimeout(function () {
+    var t = document.getElementById('aw-title');
+    if (t) { t.style.transition = 'opacity 1.6s ease'; t.style.opacity = '0'; }
+  }, 6000);
   setTimeout(function () {
     var c = document.getElementById('aw-controls');
     if (c) c.classList.add('dim');
@@ -254,6 +282,7 @@
     sky: sky, mountains: mountains, water: waterApi,
     setView: function (name) { if (VIEWS[name]) VIEWS[name](); },
     toggleOverlay: toggleOverlay,
+    toggleCleanView: toggleCleanView,
     stats: function () {
       return {
         chunks: chunkMeshes.size,

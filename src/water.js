@@ -112,10 +112,10 @@
             return new T.Vector3(s.x / l, s.y / l, s.z / l);
           })(opts.sunDir || new T.Vector3(-0.55, 0.30, 0.42))
         },
-        uSunColor: { value: new T.Color(0xffd9a0) },
-        uShallow: { value: new T.Color(0x33c2ad) },
-        uDeep: { value: new T.Color(0x0d6c90) },
-        uSky: { value: new T.Color(0x8fd8e6) },
+        uSunColor: { value: new T.Color(0xffcaa0) },
+        uShallow: { value: new T.Color(0x39c6ad) },
+        uDeep: { value: new T.Color(0x127298) },
+        uSky: { value: new T.Color(0xffd9b0) },
         uTime: { value: 0 }
       }
     });
