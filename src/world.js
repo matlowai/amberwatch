@@ -747,6 +747,37 @@
     return 0;
   };
 
+  /* ---- far-only LOD height queries (NO full chunk allocation) ----
+     The procedural frontier is rendered by distant LOD bands from these
+     pure seed functions, so far terrain never forces a 16xHx16 voxel buffer
+     into memory. lodSurfaceY is the top SOLID cell the same column-fill rule
+     would produce (used to seat LOD quads on the ground); lodMat is the
+     surface material the top cell would carry, so LOD colors match the
+     authoritative near mesh. Both are pure f(seed, x, z): deterministic for
+     any signed integer coord, byte-identical to what fillColumn would write,
+     and they never touch this.data or this._chunks. Player collision,
+     picking and carving stay on world.get/surfaceY against full-res chunks
+     near the player (the LOD bands live only BEYOND the full-res window). */
+  World.prototype.lodSurfaceY = function (x, z) {
+    x = x | 0; z = z | 0;
+    if (!this.isFar(x, z)) return this.surfaceY(x, z);   /* valley: authoritative */
+    var h = this.heightAt(x, z);
+    /* highland rock caps and lake columns share the same top cell as height */
+    return h;
+  };
+
+  /* surface material the LOD top cell would carry (mirrors fillColumn top) */
+  World.prototype.lodMat = function (x, z) {
+    x = x | 0; z = z | 0;
+    if (!this.isFar(x, z)) return -1;                    /* valley: not LOD'd */
+    var h = this.heightAt(x, z);
+    var biome = this.biomeAt(x, z);
+    if (biome === 3) return SAND;                        /* desert sand cap */
+    if (biome === 2 && h > WL + 26) return ROCK;         /* highland rock cap */
+    if (h <= WL + 1) return SAND;                        /* shoreline / lake bed */
+    return GRASS;
+  };
+
   /* ---- accessors: one path for valley + streamed chunks ---- */
   World.prototype.get = function (x, y, z) {
     if (y < 0) return ROCK;              // bedrock below world

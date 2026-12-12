@@ -174,6 +174,17 @@
     canOwn: function () { return null; }
   }) : null;
 
+  /* ---- distant LOD: simplified seed-matched terrain in two cheaper bands
+     beyond the full-res/streamed window. Reads world.lodSurfaceY (pure seed,
+     no chunk allocation), so far terrain renders without forcing voxel data.
+     Bounded per-frame build, reused/disposed geometry, valley never covered.
+     Near detail (collision/picking/carving) stays on the full-res chunks. ---- */
+  var lod = AW.lod ? AW.lod.install(world, {
+    scene: scene,
+    keepRadius: 5,
+    buildBudget: 4
+  }) : null;
+
   /* ---- first-person player: stands on the spawn voxel, gazes at the
      citadel. The axe swings, carves spheres of cells, Z undoes. ---- */
   var player = AW.player ? AW.player.install(scene, camera, world, {
@@ -269,10 +280,12 @@
     if (player) player.update(d);
     /* stream the overworld around wherever the player actually is, nearest-first
        and budgeted, then remesh whatever valley edits landed this frame */
+    var pp = player ? player.controller.pos : world.spawn;
     if (streamer) {
-      var pp = player ? player.controller.pos : world.spawn;
       streamer.update({ x: pp.x / VOX, z: pp.z / VOX });
     }
+    /* distant LOD bands follow the player, budgeted + nearest-first */
+    if (lod) lod.update({ x: pp.x / VOX, z: pp.z / VOX });
     rebuildDirty();
     if (sky) sky.update(t0);
     if (water && water.reflector) water.reflector.update(renderer, scene, camera);
@@ -285,6 +298,9 @@
         'vox   ' + (p.x / VOX).toFixed(0) + ', ' + (p.y / VOX).toFixed(0) + ', ' + (p.z / VOX).toFixed(0) + '\n' +
         'ground ' + st.grounded + '  fly ' + st.flying + '  swim ' + st.inWater + '\n' +
         'swings ' + st.swings + '  debris ' + st.debris + '  chunks ' + chunkMeshes.size + '\n' +
+        'lod   full ' + chunkMeshes.size + ' + stream ' + (streamer ? streamer.meshCount() : 0) +
+          ' | band1 ' + (lod ? lod.bandCount(0) : 0) + ' (step8)  band2 ' +
+          (lod ? lod.bandCount(1) : 0) + ' (step24)\n' +
         'seed  ' + world.seed + '  ' +
         (streamer ? ('stream ' + streamer.meshCount() + ' meshes, ' +
           world.chunkCount() + ' resident, ' + world.editCount() + ' edits')
@@ -357,6 +373,7 @@
     undo: function () { return player ? player.undo() : world.undo(); },
     frame: frame,
     streamer: streamer,
+    lod: lod,
     seed: world.seed,
     frontier: frontierTarget,
     travelFrontier: travelFrontier,
@@ -368,6 +385,8 @@
       return {
         chunks: chunkMeshes.size,
         streamChunks: streamer ? streamer.meshCount() : 0,
+        lodBands: lod ? { band1: lod.bandCount(0), band2: lod.bandCount(1) } : { band1: 0, band2: 0 },
+        lodTiles: lod ? lod.tileCount() : 0,
         resident: world.chunkCount(),
         edits: world.editCount(),
         seed: world.seed,
