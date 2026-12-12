@@ -211,9 +211,10 @@
         }
       }
       for (ax2 = -rad; ax2 <= rad; ax2++) {
-        for (az2 = -rad; az2 <= rad; ax2++) {
+        for (az2 = -rad; az2 <= rad; az2++) {
           if (Math.abs(ax2) + Math.abs(az2) > rad) continue;
           w(f.x + ax2, f.y + f.top, f.z + az2, leaf);
+          /* inner z-loop increments az2 (matches the ax2 outer test) */
         }
       }
     } else {
@@ -325,7 +326,14 @@
     var edge = Math.sqrt(dxo * dxo + dzo * dzo);
     if (edge > 0) {
       var valleyEdge = this.baseH[cz * W + cx];
-      h = Math.round(h + (valleyEdge - h) * smoothstep(0, 24, edge));
+      /* Blend toward the valley edge ONLY right at the seam, easing out to the
+         full procedural overworld height by 24 cells. weight=1 at the edge
+         (mostly valley), weight=0 by 24 cells (fully procedural). The previous
+         smoothstep(0,24,edge) had this reversed: it pinned distant columns to
+         the clamped valley edge and let only the seam column use the true
+         overworld height, so five rays read constant heights beyond 24. */
+      var blend = 1 - smoothstep(0, 24, edge);
+      h = Math.round(h + (valleyEdge - h) * blend);
     }
     return clamp(h, 1, H - 6);
   };
