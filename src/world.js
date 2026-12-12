@@ -25,6 +25,16 @@
   var SEED = 20240613;
 
   var AIR = 0, GRASS = 1, DIRT = 2, ROCK = 3, SAND = 4;
+  /* frontier decoration scale. Voxels are ~12cm; a player is ~14 cells tall
+     and ~3 cells wide. Trees are GIANTS (canopy tops 22-45 cells up) and
+     cabins are big enough to walk into. */
+  var FS = 24;            /* feature lattice pitch (cells) */
+  var TREE_RAD = 6;       /* largest canopy radius */
+  var CABIN_R = 13;       /* largest cabin half-width (26 cells across) */
+  var CABIN_H = 21;       /* largest cabin clear interior height */
+  var CABIN_RATE = 0.02;  /* cabin chance per lattice cell */
+  var TREE_RATE = 0.10;   /* giant-tree chance per lattice cell */
+  var DOOR_W = 7, DOOR_H = 16;   /* doorway: wide AND tall enough to enter */
   /* stage 2 palette: citadel + autumn landscape */
   var CREAM = 5, ROOF = 6, GOLD = 7, SCARLET = 8, AMBER = 9,
     PINE = 10, TRUNK = 11, MAPLE = 12, MEADOW = 13, TIMBER = 14, THATCH = 15;
@@ -99,41 +109,46 @@
      from (seed, anchor, lattice). Returns null when the anchor has no
      eligible column (e.g. submerged / highland rock / too steep a rise). */
   function featureAt(self, seed, fx, fz) {
-    var ax = fx * 8, az = fz * 8;
+    var ax = fx * FS, az = fz * FS;
     var h = self.heightAt(ax, az);
-    if (h <= WL + 1 || h >= H - 12) return null;
+    if (h <= WL + 1 || h >= H - CABIN_H - 8) return null;
     var biome = self.biomeAt(ax, az);
     if (biome < 0) return null;
 
-    /* settlement candidate: rare (5%), on gently-rising ground with the
-       whole 5x5 footprint walkable (max step <= 2 cells). */
+    /* settlement candidate: rare, on gently-rising ground with the whole
+       cabin footprint (plus the tree-clearance band around it) walkable. */
     var sr = shash(seed, fx, fz, 0x5E77);
-    if (sr < 0.05 && h > WL + 3 && h < H - 24) {
+    if (sr < CABIN_RATE && h > WL + 3 && h < H - CABIN_H - 8) {
       var flat = true;
-      for (var dx = -2; dx <= 2 && flat; dx++) {
-        for (var dz = -2; dz <= 2; dz++) {
+      for (var dx = -CABIN_R - TREE_RAD; dx <= CABIN_R + TREE_RAD && flat; dx += 3) {
+        for (var dz = -CABIN_R - TREE_RAD; dz <= CABIN_R + TREE_RAD && flat; dz += 3) {
           if (Math.abs(self.heightAt(ax + dx, az + dz) - h) > 2) { flat = false; break; }
         }
       }
       if (flat) {
-        var wh = 4 + Math.floor(shash(seed, fx * 7 + 1, fz * 11 - 3, 0x2A9F) * 3);
-        return { kind: 'house', x: ax, z: az, y: h, wh: wh };
+        var cw = 20 + Math.floor(shash(seed, fx * 7 + 1, fz * 11 - 3, 0x2A9F) * 7); /* 20..26 across */
+        var ch = 17 + Math.floor(shash(seed, fx - 5, fz + 9, 0x41B7) * 5);          /* 17..21 clear */
+        return { kind: 'cabin', x: ax, z: az, y: h, w: cw | 0, ch: ch };
       }
     }
 
-    /* trees: sparse clustered forest in forest biome (clump density mask),
-       occasional lone maple in plains. */
-    var cr = shash(seed, fx, fz, 0xC10D);
+    /* trees: GIANTS in forest biome (canopy tops 22-45 cells above ground),
+       with open meadow gaps inside the forest; a lone maple in the plains. */
+    var cr = shash(seed, ax, az, 0xC10D);
     if (biome === 1) {
-      var clump = shash(seed, fx >> 2, fz >> 2, 0x7A55);
-      if (clump > 0.5 && cr < 0.85) {                 /* clustered trunks */
-        var th = 4 + Math.floor(shash(seed, ax, az, 0x1F3B) * 4);   /* 4..7 < 14 */
-        var maple = shash(seed, ax + 3, az - 5, 0x0D2E) < 0.35;
-        var rad = 2 + ((cr * 1e4) | 0) % 2;           /* varied canopy 2..3 */
-        return { kind: 'tree', x: ax, z: az, y: h, trunk: th, maple: maple, rad: rad };
+      var clump = shash(seed, fx >> 1, fz >> 1, 0x7A55);
+      if (cr < TREE_RATE) {                             /* open meadow gap */
+        if (clump > 0.5 || cr < TREE_RATE * 0.55) {     /* clustered / scattered */
+          var top = 22 + Math.floor(shash(seed, ax, az + 4, 0x1F3B) * 24);   /* 22..45 */
+          var rad = 4 + Math.floor(shash(seed, ax + 3, az - 5, 0x0D2E) * 3); /* 4..6 */
+          return { kind: 'tree', x: ax, z: az, y: h,
+            trunk: top - rad - 1, maple: cr > 0.5, rad: rad, top: top };
+        }
       }
-    } else if (biome === 0 && cr < 0.06) {           /* plains lone maple */
-      return { kind: 'tree', x: ax, z: az, y: h, trunk: 5, maple: true, rad: 2 };
+      return null;
+    } else if (biome === 0 && cr < 0.03) {           /* lone plains maple */
+      var ptop = 24 + Math.floor(((cr * 1e3) | 0) % 20);
+      return { kind: 'tree', x: ax, z: az, y: h, trunk: ptop - 3, maple: true, rad: 3, top: ptop };
     }
     return null;
   }
@@ -146,42 +161,66 @@
      the build order, and generation never re-enters a half-built chunk. */
   function drawFeature(w, f) {
     if (!f) return;
-    if (f.kind === 'house') {
-      var ax = f.x, az = f.z, h = f.y, wh = f.wh;
-      for (var dx = -2; dx <= 2; dx++) {
-        for (var dz = -2; dz <= 2; dz++) {
-          var wx = ax + dx, wz = az + dz;
-          var edge = (dx === -2 || dx === 2 || dz === -2 || dz === 2);
-          if (edge) {
-            for (var wy = 1; wy <= wh; wy++) w(wx, h + wy, wz, TIMBER);
-            w(wx, h + wh + 1, wz, THATCH);
-          } else {
-            w(wx, h, wz, TIMBER);                     /* timber floor */
-          }
+    if (f.kind === 'cabin') {
+      var ax = f.x, az = f.z, h = f.y, R = f.w >> 1, ch = f.ch;
+      /* floor slab seated flush with the anchor surface so the doorway sill is
+         level with the surrounding ground (no step to climb on entry) */
+      for (var dx = -R; dx <= R; dx++) {
+        for (var dz = -R; dz <= R; dz++) w(ax + dx, h, az + dz, TIMBER);
+      }
+      /* perimeter log walls up to the eaves, capped with thatch */
+      for (dx = -R; dx <= R; dx++) {
+        for (dz = -R; dz <= R; dz++) {
+          if (dx !== -R && dx !== R && dz !== -R && dz !== R) continue;
+          for (var wy = 1; wy <= ch; wy++) w(ax + dx, h + wy, az + dz, TIMBER);
+          w(ax + dx, h + ch + 1, az + dz, THATCH);
         }
       }
-      /* traversable doorway: two air cells in the west wall (fits the player) */
-      for (var dy = 1; dy <= 2; dy++) w(ax - 2, h + dy, az, AIR);
+      /* doorway: DOOR_W wide x DOOR_H tall opening through the west wall, so a
+         14-cell player walks straight in under their own headroom. Carved as a
+         two-cell-deep notch (wall + inner lining) so no stray shell blocks it. */
+      for (var od = 0; od < DOOR_W; od++) {
+        for (var oh = 1; oh <= DOOR_H; oh++) {
+          w(ax - R, h + oh, az + od - (DOOR_W >> 1), AIR);
+          w(ax - R + 1, h + oh, az + od - (DOOR_W >> 1), AIR);
+        }
+      }
+      /* a peaked thatch roof: layers shrink until they meet at the ridge */
+      for (var ry = 0; ry <= R; ry++) {
+        var rr = R - ry;
+        for (var rx = -rr; rx <= rr; rx++) {
+          for (var rz = -rr; rz <= rr; rz++) w(ax + rx, h + ch + 2 + ry, az + rz, THATCH);
+        }
+      }
       return;
     }
-    /* tree: human-scale trunk + varied canopy */
+    /* tree: giant trunk + varied canopy (maple crown / conical pine) */
     var th = f.trunk, rad = f.rad;
     var leaf = f.maple ? MAPLE : PINE;
     for (var ty = 1; ty <= th; ty++) w(f.x, f.y + ty, f.z, TRUNK);
     var cy, ax2, az2;
     if (f.maple) {
-      for (cy = -1; cy <= 1; cy++) {
-        for (ax2 = -rad; ax2 <= rad; ax2++) {
-          for (az2 = -rad; az2 <= rad; az2++) {
-            if (Math.abs(ax2) + Math.abs(az2) + Math.abs(cy) > rad) continue;
+      /* broad crown: three tapered tiers capped at the stored top cell */
+      for (cy = -2; cy <= 0; cy++) {
+        var mr = Math.max(1, rad - Math.abs(cy));
+        for (ax2 = -mr; ax2 <= mr; ax2++) {
+          for (az2 = -mr; az2 <= mr; az2++) {
+            if (Math.abs(ax2) + Math.abs(az2) > mr) continue;
             w(f.x + ax2, f.y + th + cy, f.z + az2, leaf);
           }
         }
       }
+      for (ax2 = -rad; ax2 <= rad; ax2++) {
+        for (az2 = -rad; az2 <= rad; ax2++) {
+          if (Math.abs(ax2) + Math.abs(az2) > rad) continue;
+          w(f.x + ax2, f.y + f.top, f.z + az2, leaf);
+        }
+      }
     } else {
-      /* conical pine: broad lower tiers tapering to a tip */
-      for (cy = 0; cy <= rad + 1; cy++) {
-        var rr = Math.max(0, rad - cy);
+      /* conical pine: broad lower tiers tapering up to the tip at f.top */
+      var span = f.top - th;
+      for (cy = 0; cy <= span; cy++) {
+        var rr = Math.round(rad * (1 - cy / (span + 1)));
         for (ax2 = -rr; ax2 <= rr; ax2++) {
           for (az2 = -rr; az2 <= rr; az2++) {
             if (Math.abs(ax2) + Math.abs(az2) > rr) continue;
@@ -193,8 +232,11 @@
   }
 
   /* Chunk-level decoration pass: anchor every feature in/around this chunk on
-     the 8-cell lattice, draw each once through a chunk-bounded writer (order-
-     safe, boundary-consistent), then replay the persistent edit log on top. */
+     the FS-cell lattice, draw each once through a chunk-bounded writer (order-
+     safe, boundary-consistent), then replay the persistent edit log on top.
+     The lattice search is padded by the LARGEST feature half-extent (cabin
+     roof overhang / canopy radius), so a giant that straddles a chunk border
+     is still enumerated - and drawn identically - from either side. */
   function decorateChunk(self, c, cx, cz) {
     var x0 = cx * 16, z0 = cz * 16;
     /* writer: only cells inside THIS chunk land, so a feature spanning a border
@@ -205,10 +247,9 @@
       if (lx < 0 || lx > 15 || lz < 0 || lz > 15 || gy < 0 || gy >= H) return;
       c[(gy * 16 + lz) * 16 + lx] = m;
     }
-    /* lattice anchors whose footprint could touch this 16-wide chunk (canopy
-       radius <=3, house radius 2 -> pad the lattice search well past the edge) */
-    var fa = Math.floor((x0 - 6) / 8), fb = Math.floor((x0 + 21) / 8);
-    var ga = Math.floor((z0 - 6) / 8), gb = Math.floor((z0 + 21) / 8);
+    var PAD = CABIN_R + TREE_RAD + FS;
+    var fa = Math.floor((x0 - PAD) / FS), fb = Math.floor((x0 + 15 + PAD) / FS);
+    var ga = Math.floor((z0 - PAD) / FS), gb = Math.floor((z0 + 15 + PAD) / FS);
     for (var fz = ga; fz <= gb; fz++) {
       for (var fx = fa; fx <= fb; fx++) {
         drawFeature(w, featureAt(self, self.seed, fx, fz));
@@ -814,6 +855,8 @@
     World: World,
     W: W, H: H, D: D, CS: CS, CX: CX, CZ: CZ, VOX: VOX, SEED: SEED, WL: WL,
     AIR: AIR, GRASS: GRASS, DIRT: DIRT, ROCK: ROCK, SAND: SAND,
+    FS: FS, TREE_RAD: TREE_RAD, CABIN_R: CABIN_R, CABIN_H: CABIN_H,
+    CABIN_RATE: CABIN_RATE, TREE_RATE: TREE_RATE, DOOR_W: DOOR_W, DOOR_H: DOOR_H,
     CREAM: CREAM, ROOF: ROOF, GOLD: GOLD, SCARLET: SCARLET, AMBER: AMBER,
     PINE: PINE, TRUNK: TRUNK, MAPLE: MAPLE, MEADOW: MEADOW, TIMBER: TIMBER, THATCH: THATCH
   };

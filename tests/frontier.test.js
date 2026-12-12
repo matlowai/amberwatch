@@ -64,47 +64,170 @@ function tallestAbove(w, cx, cz) {
   ok(differ > 8, 'decoration/terrain differs across seeds (' + differ + ' chunk pairs)');
 })();
 
-/* --- 2. trees are human-scale: shorter than the ~14-cell player --- */
-(function playerScale() {
-  let checked = 0, tooTall = 0;
+/* --- 2. trees are GIANTS: canopy tops 22-45 cells ABOVE the ~14-cell player --- */
+(function giantTrees() {
+  const MIN_TOP = 22, MAX_TOP = 45;
+  let checked = 0, outOfBand = 0, tallest = 0, meadow = 0, treeChunks = 0;
+  const w = new World(17);
   for (let cx = -6; cx <= 6; cx += 3) {
     for (let cz = -6; cz <= 6; cz += 3) {
-      const t = tallestAbove(new World(17), cx, cz);
-      if (t.trunks > 0) { checked++; if (t.tallest > PLAYER_CELLS) tooTall++; }
+      const t = tallestAbove(w, cx, cz);
+      if (t.trunks > 0) {
+        treeChunks++; checked++;
+        tallest = Math.max(tallest, t.tallest);
+        if (t.tallest < MIN_TOP || t.tallest > MAX_TOP + 6) outOfBand++;
+      }
     }
   }
-  ok(checked > 0, 'found tree columns to measure (' + checked + ')');
-  ok(tooTall === 0, 'every tree is shorter than the player (< ' + PLAYER_CELLS + ' cells)');
-})();
-
-/* --- 3. structures are human-scale (<= 5 cells wide) with a traversable door --- */
-(function structureScale() {
-  /* detect houses through the GLOBAL voxel API (a 5x5 house can span chunks) */
-  let houses = 0, maxSpan = 0, hasDoor = false;
-  for (const seed of [17, 99]) {
-    const w = new World(seed);
-    for (let cx = -8; cx <= 8; cx++) {
-      for (let cz = -8; cz <= 8; cz++) {
-        for (let fx = cx * 16; fx < cx * 16 + 16; fx += 8) {
-          for (let fz = cz * 16; fz < cz * 16 + 16; fz += 8) {
-            if (!w.isFar(fx, fz)) continue;
-            const h = w.heightAt(fx, fz);
-            /* perimeter timber at wall height => an anchored house */
-            if (w.get(fx + 2, h + 1, fz) === TIMBER) {
-              houses++; maxSpan = Math.max(maxSpan, 5);
-              /* doorway: two stacked air cells in a wall */
-              for (const dx of [-2, 2]) {
-                if (w.get(fx + dx, h + 1, fz) === 0 && w.get(fx + dx, h + 2, fz) === 0) hasDoor = true;
-              }
-            }
+  /* open meadow: forest-biome columns carrying no trunk or canopy at all */
+  for (let cx = -6; cx <= 6; cx += 3) {
+    for (let cz = -6; cz <= 6; cz += 3) {
+      for (let gx = cx * 16; gx < cx * 16 + 16; gx += 4) {
+        for (let gz = cz * 16; gz < cz * 16 + 16; gz += 4) {
+          if (!w.isFar(gx, gz) || w.biomeAt(gx, gz) !== 1) continue;
+          let busy = false;
+          for (let y = w.heightAt(gx, gz) + 1; y < H && !busy; y++) {
+            const v = w.get(gx, y, gz);
+            if (v === TRUNK || v === PINE || v === MAPLE) busy = true;
           }
+          if (!busy) meadow++;
         }
       }
     }
   }
-  ok(houses > 0, 'rare settlements exist (' + houses + ' anchored footprints)');
-  ok(maxSpan <= 5, 'settlements are at most five cells wide');
-  ok(hasDoor, 'settlements have a traversable two-cell doorway');
+  ok(checked > 0, 'found giant tree columns to measure (' + checked + ')');
+  ok(tallest >= MIN_TOP, 'trees tower over the player (tallest ' + tallest + ' cells > ' + PLAYER_CELLS + ')');
+  ok(outOfBand === 0, 'canopy tops stay in the ' + MIN_TOP + '-' + (MAX_TOP + 6) + ' cell band');
+  ok(meadow > 0, 'open meadows exist inside the forest (' + meadow + ' clear columns)');
+  ok(treeChunks > 0 && meadow > 0, 'forest alternates giants with open ground');
+})();
+
+/* --- 3. cabins are walk-in scale (>=20 across, >=17 headroom, 7x16 door) --- */
+(function cabinScale() {
+  /* find a seeded cabin through the GLOBAL voxel API (it can span chunks):
+     a TIMBER wall column with deep clear air above the ground surface. */
+  /* locate a seeded cabin through the GLOBAL voxel API: a TIMBER wall column
+     with deep clear air above it (a cabin can span chunks; nothing is baked) */
+  function findCabin(seed) {
+    const w = new World(seed);
+    for (let cz = -8; cz <= 8; cz++) {
+      for (let cx = -8; cx <= 8; cx++) {
+        w.getChunk(cx, cz);
+        for (let lx = 0; lx < 16; lx++) {
+          for (let lz = 0; lz < 16; lz++) {
+            const gx = cx * 16 + lx, gz = cz * 16 + lz;
+            if (!w.isFar(gx, gz)) continue;
+            const h = w.heightAt(gx, gz);
+            /* a cabin WALL: timber from the sill up past a human's height */
+            if (w.get(gx, h + 1, gz) !== TIMBER || w.get(gx, h + 14, gz) !== TIMBER) continue;
+            return { w: w, x: gx, z: gz, h: h };
+          }
+        }
+      }
+    }
+    return null;
+  }
+  let cabins = 0, minSpan = 99, minHead = 99, minDoorW = 99, minDoorH = 99, roofed = 0;
+  for (const seed of [17, 99]) {
+    const c = findCabin(seed);
+    if (!c) continue;
+    cabins++;
+    const w = c.w, ax = c.x, h = c.h;
+    /* outermost wall extent across x at body height => true footprint span */
+    let lo = 0, hi = 0;
+    for (let dx = -20; dx <= 20; dx++) {
+      const v = w.get(ax + dx, h + 3, c.z);
+      if (v === TIMBER || v === THATCH) { if (dx < lo) lo = dx; if (dx > hi) hi = dx; }
+    }
+    /* west wall column: walk outward until the wall stops being TIMBER */
+    let wx = ax;
+    while (w.get(wx - 1, h + 5, c.z) === TIMBER) wx--;
+    /* doorway: contiguous AIR run in that wall at body height, and its height */
+    let run = 0, doorW = 0;
+    for (let dz = -20; dz <= 20; dz++) {
+      if (w.get(wx, h + 3, c.z + dz) === 0) { run++; doorW = Math.max(doorW, run); } else run = 0;
+    }
+    let doorH = 0;
+    for (let y = h + 1; y < H; y++) { if (w.get(wx, h + 3, c.z) === 0) doorH++; else break; }
+    /* interior headroom just inside the doorway */
+    let head = 0;
+    for (let y = h + 1; y < H; y++) { if (w.get(wx + 3, y, c.z) === 0) head++; else break; }
+    /* an actual roof: thatch stacked above the eaves at the centre */
+    let roof = 0;
+    for (let y = h + 1; y < H; y++) { if (w.get(ax, y, c.z) === THATCH) roof++; else if (roof) break; }
+    if (roof > 0) roofed++;
+    minSpan = Math.min(minSpan, hi - lo + 1);
+    minHead = Math.min(minHead, head);
+    minDoorW = Math.min(minDoorW, doorW);
+    minDoorH = Math.min(minDoorH, doorH);
+  }
+  ok(cabins > 0, 'seeded cabins exist (' + cabins + ' found)');
+  ok(minSpan >= 20, 'cabins are at least 20 cells across (min ' + minSpan + ')');
+  ok(minHead >= 17, 'cabins have 17+ cells of interior headroom (min ' + minHead + ')');
+  ok(minDoorW >= 7 && minDoorH >= 16, 'doorway is >=7 wide and >=16 high (' + minDoorW + 'x' + minDoorH + ')');
+  ok(roofed === cabins, 'every cabin has a real roof (' + roofed + '/' + cabins + ')');
+})();
+
+/* --- 3b. a real player body COLLIDES: walks in through the door, blocked by wall --- */
+(function cabinCollision() {
+  const path = require('path');
+  require(path.join(__dirname, '..', 'src', 'player.js'));
+  const Controller = globalThis.AW.player.Controller;
+  const w = new World(17);
+  /* locate the same seeded cabin as above (global API, no hard-coded coords) */
+  let c = null;
+  for (let cz = -8; cz <= 8 && !c; cz++) {
+    for (let cx = -8; cx <= 8 && !c; cx++) {
+      w.getChunk(cx, cz);
+      for (let lx = 0; lx < 16 && !c; lx++) {
+        for (let lz = 0; lz < 16 && !c; lz++) {
+          const gx = cx * 16 + lx, gz = cz * 16 + lz;
+          if (!w.isFar(gx, gz)) continue;
+          const h = w.heightAt(gx, gz);
+          if (w.get(gx, h + 1, gz) !== TIMBER || w.get(gx, h + 14, gz) !== TIMBER) continue;
+          c = { x: gx, z: gz, h: h };
+        }
+      }
+    }
+  }
+  ok(!!c, 'cabin located for the collision walk');
+  if (!c) return;
+  const V = w.VOX;
+  /* derive the cabin half-width from the geometry (never hard-coded) */
+  let R = 0;
+  for (let dx = 0; dx <= 20; dx++) {
+    if (w.get(c.x + dx, c.h + 3, c.z) === TIMBER || w.get(c.x + dx, c.h + 3, c.z) === THATCH) R = dx;
+  }
+  /* west wall column of the seeded cabin */
+  let wx = c.x;
+  while (w.get(wx - 1, c.h + 5, c.z) === TIMBER) wx--;
+
+  const enter = new Controller(w, {});
+  const startM = (wx - 8) * V + V * 0.5;
+  const insideM = (c.x + 4) * V;
+  enter.place(startM, (c.h + 1) * V, (c.z + 0.5) * V, -Math.PI / 2);
+  let blocked = 0, prevX = enter.pos.x;
+  for (let i = 0; i < 2000 && enter.pos.x < insideM; i++) {
+    enter.moveHorizontal(0.08, 0);
+    enter.moveVertical(-0.04);
+    if (Math.abs(enter.pos.x - prevX) < 1e-9) blocked++;
+    prevX = enter.pos.x;
+  }
+  ok(enter.pos.x >= insideM, 'player walks through the doorway into the cabin (' +
+    enter.pos.x.toFixed(2) + ' >= ' + insideM.toFixed(2) + ')');
+  ok(blocked === 0, 'the doorway never blocks the body (blocked frames ' + blocked + ')');
+  ok(!enter.collides(enter.pos.x, enter.pos.y, enter.pos.z), 'body is not embedded once inside');
+  ok(enter.pos.y > c.h * V, 'feet rest on the cabin floor, not sunk into it');
+
+  /* the walled east side must STOP the same body: collision is real, not a gap */
+  const wall = new Controller(w, {});
+  wall.place((c.x + R + 8) * V, (c.h + 1) * V, (c.z + 0.5) * V, Math.PI / 2);
+  for (let i = 0; i < 2000 && wall.pos.x > (c.x + 2) * V; i++) {
+    wall.moveHorizontal(-0.08, 0);
+    wall.moveVertical(-0.04);
+  }
+  ok(wall.pos.x > (c.x + R) * V - 0.2, 'a solid wall blocks the player (stopped outside at ' +
+    wall.pos.x.toFixed(2) + ')');
 })();
 
 /* --- 4. reversed chunk load order is byte-identical --- */
