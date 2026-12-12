@@ -240,22 +240,28 @@
 
   /* ---- main loop: player physics -> dirty remesh -> dressing -> render ---- */
   var t0 = 0, lastMs = null;
+  /* absoluteMs marks the rAF/animation-loop path (argument is an ABSOLUTE ms
+     timestamp) so we always delta it against the previous mark. A direct
+     frame(dt) call from tests passes explicit SECONDS and leaves this false,
+     so its small numeric argument (e.g. 0.016) is never misread as ms. This
+     is why movement stays frame-rate independent right after reload: real
+     rAF timestamps under 1000 (e.g. 250, 480) during the first second are
+     still milliseconds, and a naive "< 1000 => seconds" rule made physics run
+     ~1000x too fast immediately after load. */
+  var absoluteMs = false;
   function frame(dt) {
     var d;
-    /* setAnimationLoop hands back an ABSOLUTE timestamp in MILLISECONDS
-       (like a rAF argument, e.g. 380900). Convert that to elapsed SECONDS by
-       taking the delta from the previous mark, not the raw value. Tests may
-       still call frame(dt) with an explicit dt already in seconds. */
-    if (typeof dt === 'number' && dt >= 0 && dt < 1e3) {
-      d = dt;                                    /* explicit seconds (tests) */
-      lastMs = (typeof performance !== 'undefined' && performance.now)
-        ? performance.now() : Date.now();
-    } else {
+    if (absoluteMs) {
+      /* numeric = absolute ms timestamp (any magnitude, incl. < 1000 early);
+         non-numeric = caller passed nothing, so sample the wall clock now */
       var nowMs = (typeof dt === 'number') ? dt
         : (typeof performance !== 'undefined' && performance.now)
           ? performance.now() : Date.now();
       d = lastMs !== null ? (nowMs - lastMs) / 1000 : 0.016;  /* ms -> seconds */
       lastMs = nowMs;
+    } else {
+      d = (typeof dt === 'number') ? dt : 0.016;              /* explicit seconds */
+      lastMs = null;   /* don't let a test dt seed the next real-loop delta */
     }
     if (d > 0.1) d = 0.1;           /* clamp after tab-switch stalls */
     if (d < 0) d = 0;
@@ -286,7 +292,9 @@
     }
     renderer.render(scene, camera);
   }
-  renderer.setAnimationLoop(frame);
+  /* the animation-loop path always receives absolute ms timestamps, however
+     small early after reload, so flag it before handing off to the renderer */
+  renderer.setAnimationLoop(function (t) { absoluteMs = true; frame(t); });
 
   /* ---- presets: teleport the player (keeps the same first-person rig) ---- */
   var sp = world.spawn;

@@ -238,39 +238,65 @@
 
     /* ---- input state ---- */
     var keys = {};
-    var look = { dragging: false, px: 0, py: 0 };
+    var look = { dragging: false, px: 0, py: 0, down: false, sx: 0, sy: 0, moved: 0 };
     var pendingSwing = false;
+
+    /* a click is only a click if the pointer never travelled past a few px.
+       Anything beyond that is a look-drag and must never carve. */
+    var CLICK_SLOP = 5;   /* px of cumulative travel that still counts as a click */
 
     function onKeyDown(e) {
       var k = e.key.toLowerCase();
+      /* discrete actions (fly, reset, undo, swing) must ignore the OS key
+         repeat that floods keydown while a key is held; a fresh physical
+         press has repeat === false (or an undefined repeat, e.g. synthetic). */
+      var fresh = !e.repeat;
       keys[k] = true;
-      if (k === 'f') { ctrl.flying = !ctrl.flying; ctrl.vel.y = 0; }
-      if (k === 'r') { reset(); }
-      if (k === 'z') { undoOne(); }
-      if (k === 'e') { pendingSwing = true; }
+      if (fresh) {
+        if (k === 'f') { ctrl.flying = !ctrl.flying; ctrl.vel.y = 0; }
+        if (k === 'r') { reset(); }
+        if (k === 'z') { undoOne(); }
+        if (k === 'e') { pendingSwing = true; }
+      }
       if (k === ' ' || k === 'spacebar') e.preventDefault();
     }
     function onKeyUp(e) { keys[e.key.toLowerCase()] = false; }
 
     var el = opts.dom;
-    function onMouseDown(e) { look.dragging = true; look.px = e.clientX; look.py = e.clientY; }
+    function onMouseDown(e) {
+      look.dragging = true; look.down = true;
+      look.px = e.clientX; look.py = e.clientY;
+      look.sx = e.clientX; look.sy = e.clientY; look.moved = 0;
+    }
     function onMouseMove(e) {
       if (!look.dragging) return;
       var dx = e.clientX - look.px, dy = e.clientY - look.py;
       look.px = e.clientX; look.py = e.clientY;
+      /* accumulate TOTAL travel from the press point so a long drag that
+         happens to end near its start still never counts as a click */
+      look.moved += Math.abs(dx) + Math.abs(dy);
       ctrl.yaw -= dx * 0.0032;
       ctrl.pitch = Math.max(-1.5, Math.min(1.5, ctrl.pitch - dy * 0.0032));
     }
     function onMouseUp() { look.dragging = false; }
-    function onClick() { pendingSwing = true; }
+
+    /* Decide the swing from the mouseup itself, gated on travel, instead of
+       on the browser 'click' event (which also fires after a drag). */
+    function onUp(e) {
+      look.dragging = false;
+      if (!look.down) return;
+      look.down = false;
+      var travel = Math.abs((e.clientX - look.sx)) + Math.abs((e.clientY - look.sy));
+      if (travel <= CLICK_SLOP && look.moved <= CLICK_SLOP) pendingSwing = true;
+      look.moved = 0;
+    }
 
     function bindInput(dom) {
       g.addEventListener('keydown', onKeyDown);
       g.addEventListener('keyup', onKeyUp);
       dom.addEventListener('mousedown', onMouseDown);
       g.addEventListener('mousemove', onMouseMove);
-      g.addEventListener('mouseup', onMouseUp);
-      dom.addEventListener('click', onClick);
+      g.addEventListener('mouseup', onUp);
       dom.addEventListener('contextmenu', function (e) { e.preventDefault(); });
     }
     if (opts.dom) bindInput(opts.dom);
@@ -336,8 +362,33 @@
       return null;
     }
 
-    /* scatter debris: small cubes of the carved material that fly + fade */
+    /* scatter debris: small cubes of the carved material that fly, fall under
+       gravity, bounce once on the terrain, damp and settle, then fade + recycle.
+       Bounded pool so repeated swings never leak meshes. Works in valley AND
+       streamed terrain: collision is resolved against world.get, which
+       load-on-reads far chunks, so it never falls through unloaded space. */
     var debris = [];
+    var DEBRIS_CAP = 240;          /* hard ceiling on live debris meshes */
+    var DEB_G = 9.0;               /* debris gravity (m/s^2) */
+    var DEB_BOUNCE = 0.34;         /* vertical restitution on the single bounce */
+    var DEB_FRICTION = 0.62;       /* horizontal damping applied at the bounce */
+    var FADE_T = 0.6;              /* seconds of fade once settled/expired */
+
+    /* is a debris point inside a solid voxel? world.get covers valley + far */
+    function debrisSolid(x, y, z) {
+      var v = world.VOX;
+      var vy = Math.floor(y / v);
+      if (vy < 0) return true;               /* bedrock floor catches debris */
+      if (vy >= world.H) return false;
+      return world.get(Math.floor(x / v), vy, Math.floor(z / v)) !== 0;
+    }
+
+    function recycle(i) {
+      var m = debris[i];
+      scene.remove(m); m.geometry.dispose(); m.material.dispose();
+      debris.splice(i, 1);
+    }
+
     function spawnDebris(hit) {
       if (!T || !scene) return;
       var color = AW.mesh && AW.mesh.debrisColor ? AW.mesh.debrisColor(hit.mat) : 0x8a6a44;
@@ -347,7 +398,6 @@
         var geo = new T.BoxGeometry(sz, sz, sz);
         var mat = new T.MeshLambertMaterial({ color: color, transparent: true, opacity: 1 });
         var m = new T.Mesh(geo, mat);
-        var e = ctrl.eyePos();
         m.position.set(hit.x * world.VOX + world.VOX * 0.5, hit.y * world.VOX + world.VOX * 0.5, hit.z * world.VOX + world.VOX * 0.5);
         var sp2 = 1.6 + Math.random() * 2.0;
         m.userData.vel = {
@@ -355,25 +405,67 @@
           y: 1.5 + Math.random() * 2.2,
           z: (Math.random() - 0.5) * sp2
         };
-        m.userData.life = 0.9 + Math.random() * 0.5;
+        m.userData.half = sz * 0.5;
+        m.userData.bounces = 0;          /* only ONE terrain bounce is allowed */
+        m.userData.settleT = -1;         /* >=0 once it has come to rest */
+        m.userData.life = 1.6 + Math.random() * 0.9;
         m.frustumCulled = false;
         scene.add(m);
         debris.push(m);
       }
-      /* cap debris to keep it cheap */
-      while (debris.length > 240) { var old = debris.shift(); scene.remove(old); old.geometry.dispose(); old.material.dispose(); }
+      /* cap debris to keep it cheap and bounded (recycle oldest first) */
+      while (debris.length > DEBRIS_CAP) recycle(0);
     }
+
     function updateDebris(dt) {
+      var v = world.VOX;
       for (var i = debris.length - 1; i >= 0; i--) {
-        var m = debris[i];
-        m.userData.vel.y -= 9.0 * dt;
-        m.position.x += m.userData.vel.x * dt;
-        m.position.y += m.userData.vel.y * dt;
-        m.position.z += m.userData.vel.z * dt;
-        m.userData.life -= dt;
-        m.material.opacity = Math.max(0, m.userData.life);
-        if (m.userData.life <= 0) { scene.remove(m); m.geometry.dispose(); m.material.dispose(); debris.splice(i, 1); }
+        var m = debris[i], u = m.userData, vel = u.vel;
+        var fading = u.settleT >= 0;
+
+        /* free-fall while airborne: gravity + integrated motion */
+        if (!fading) {
+          vel.y -= DEB_G * dt;
+          var nx = m.position.x + vel.x * dt;
+          var ny = m.position.y + vel.y * dt;
+          var nz = m.position.z + vel.z * dt;
+
+          if (vel.y < 0 && debrisSolid(nx, ny - u.half, nz)) {
+            /* downward move hit solid terrain: bounce once, damp, settle */
+            m.position.y = Math.floor(ny - u.half) * v + v + u.half; /* rest on top */
+            if (u.bounces < 1) {
+              u.bounces++;
+              vel.y = -vel.y * DEB_BOUNCE;         /* single rebound */
+              vel.x *= DEB_FRICTION; vel.z *= DEB_FRICTION;
+              if (vel.y < 0.25) { vel.y = 0; u.settleT = 0; }  /* too slow -> settle */
+            } else {
+              vel.y = 0; vel.x *= DEB_FRICTION; vel.z *= DEB_FRICTION;
+              u.settleT = 0;                        /* bounce spent -> settle */
+            }
+          } else if (debrisSolid(nx, ny, nz)) {
+            /* horizontal block: refuse the blocked x/z move, keep falling */
+            m.position.y = ny;
+            vel.x *= -0.2; vel.z *= 0.5;
+          } else {
+            m.position.x = nx; m.position.y = ny; m.position.z = nz;
+          }
+        }
+
+        /* once settled the cube just fades out; airborne debris also ages out */
+        if (fading) {
+          u.settleT += dt;
+          var o = 1 - u.settleT / FADE_T;
+          if (o < 0) o = 0;
+          m.material.opacity = o;
+          if (u.settleT >= FADE_T) { recycle(i); continue; }
+        } else {
+          u.life -= dt;
+          if (u.life <= 0) { u.settleT = 0; }   /* start fade if still falling */
+          else if (u.life < FADE_T) m.material.opacity = Math.max(0, u.life / FADE_T);
+        }
       }
+      /* hard bound: never hold more than the cap even if spawns raced */
+      while (debris.length > DEBRIS_CAP) recycle(0);
     }
 
     var swingLog = restore();   /* replay persisted edits into the world */
